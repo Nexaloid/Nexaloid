@@ -24,3 +24,8 @@ data/dict/generated/*
 /nexaloid_plugin_*.lib
 /libnexaloid_plugin_*.so
 /libnexaloid_plugin_*.dylib
+
+# local LLM credentials
+.env
+.env.*
+!.env.example
