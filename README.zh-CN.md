@@ -133,7 +133,7 @@ print(tokenizer.lcut("中文 English\t混排\n第二行"))
 ## 默认词典与格式
 
 核心引擎同时支持文本格式（`.tsv`）和二进制 packed trie 格式（`.nxdict`）。  
-`.nxdict` 体积紧凑（约 38 MiB），加载迅速，Windows 上可 mmap；`.tsv` 需逐行解析插入，启动较慢，主要用于开发和调试。生产环境推荐使用 `.nxdict`。
+`.nxdict` 体积紧凑（约 74 MiB），加载迅速，Windows 上可 mmap；`.tsv` 需逐行解析插入，启动较慢，主要用于开发和调试。生产环境推荐使用 `.nxdict`。
 
 各语言绑定的默认构造行为：
 
@@ -298,10 +298,10 @@ UTF-8 text
 
 | 特性 | 说明 |
 |------|------|
-| 基础词典 | 约 34.9 万词，双数组 trie；Windows 上可 mmap |
+| 基础词典 | 约 58.5 万词，双数组 trie；Windows 上可 mmap |
 | 用户词典 | 运行时 overlay trie，支持 TSV 或二进制 NXDICT |
 | 领域 overlay | 通过 `NxConfig.user_dict_path` 加载，走同一 overlay 路径 |
-| NXDICT 二进制 | 紧凑 packed trie，约 38 MiB，加载快、可 mmap |
+| NXDICT 二进制 | 紧凑 packed trie，约 74 MiB，加载快、可 mmap |
 
 ### 性能
 

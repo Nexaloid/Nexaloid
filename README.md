@@ -133,7 +133,7 @@ The same switch is exposed through `NxConfig.preserve_whitespace` in the C ABI a
 ## Default Dictionary and Formats
 
 The core engine supports both the text format (`.tsv`) and the binary packed-trie format (`.nxdict`).
-`.nxdict` is compact, about 38 MiB, loads quickly, and can be memory-mapped on Windows. `.tsv` must be parsed and inserted line by line, so startup is slower; it is mainly useful for development and debugging. Use `.nxdict` in production.
+`.nxdict` is compact, about 74 MiB, loads quickly, and can be memory-mapped on Windows. `.tsv` must be parsed and inserted line by line, so startup is slower; it is mainly useful for development and debugging. Use `.nxdict` in production.
 
 Default constructor behavior by binding:
 
@@ -298,10 +298,10 @@ The core is a single Zig library, `libnexaloid`. All language bindings call the 
 
 | Feature | Description |
 |---------|-------------|
-| Base dictionary | About 349k words, double-array trie; can be memory-mapped on Windows |
+| Base dictionary | About 585k words, double-array trie; can be memory-mapped on Windows |
 | User dictionary | Runtime overlay trie, supports TSV or binary NXDICT |
 | Domain overlay | Loaded through `NxConfig.user_dict_path` and handled by the same overlay path |
-| NXDICT binary | Compact packed trie, about 38 MiB, fast loading, mmap-capable |
+| NXDICT binary | Compact packed trie, about 74 MiB, fast loading, mmap-capable |
 
 ### Performance
 
