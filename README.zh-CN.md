@@ -331,7 +331,15 @@ UTF-8 text
 | Entity Recognizer | 7 | 实体识别 | ❌ 预留 |
 | Normalizer | 8 | 文本归一化 | ❌ 预留 |
 
-插件通过 `nx_load_plugin` 加载。ABI v2 会把 Scanner 已生成的码点、偏移、字符类别和 flags 直接交给 CandidateProvider，避免插件再次扫描 UTF-8；核心加载器继续兼容 ABI v1。插件以字符偏移形式向 lattice 写入候选，核心会在 Viterbi 解码前映射回字节偏移。插件边若与已加载用户词 Span 重叠，除非两者 Span 完全相同，否则会被拒绝，因此插件不能从主路径删除显式用户词。
+插件通过 `nx_load_plugin` 加载。ABI v2 会把 Scanner 已生成的码点、偏移、字符类别和 flags 直接交给 CandidateProvider，避免插件再次扫描 UTF-8；核心加载器继续兼容 ABI v1。插件以字符偏移形式向 lattice 写入候选，核心会在 Viterbi 解码前映射回字节偏移。插件候选不能替换同 Span 的基础词典词，不能切穿或落在多字基础词内部；与用户词 Span 重叠时，除非两者完全相同，否则也会被拒绝。完整包含基础词的长 Span（实体超 Span）仍然允许。
+
+只要加载了插件，批量分词默认串行；除非**所有**插件都在配置里声明线程安全：
+
+```json
+{"artifact":"data/hmm/bmes_hmm_wordhub_lattice.nxhmm","thread_safe":true}
+```
+
+只有当插件实例模型只读、每次调用独立分配时才能声明该标记。Python/JS/Go 绑定逐 token 回调会带来额外开销，即使核心开了多 worker，实测加速也可能有限。
 
 ### HMM 插件
 
@@ -369,6 +377,15 @@ HMM 插件配置示例（接受 artifact 路径或 JSON）：
 ```
 
 `hmm_score` 是经验权重，直接作为候选边分数参与 Viterbi 解码（与规则分数、词典 log-probability 直接相加），用于控制未知词合并强度。默认值 -14.0 经过人工风险用例、WordHub 用例及结构化 token 探针审计（`tools/hmm_score_audit.py`），在召回与切分精度间取得平衡。
+
+另外两个参数控制候选卫生：
+
+| 参数 | 默认值 | 行为 |
+|---|---|---|
+| `lexicon_score` | `-5.0` | 词表候选分数。高于逐字回退（-10/字），低于普通词典词，因此提示不会切碎或压过更长的词典词。 |
+| `max_unknown_len` | 产物头里的值（当前 `2`） | HMM 独有候选的最大字符数。超长解码直接丢弃，避免把多个已知词合并成一个长 token。 |
+
+插件候选不能替换同 Span 的基础词典词，也不能切穿或落在多字基础词内部；完整包含基础词的长 Span 仍然允许（实体超 Span 依赖这条规则）。因此加载 HMM 后已知词的来源仍是 `base_dict`，只有真正的新词才标 `plugin`。插件级基线为 WordHub token F1 `0.9592`、精确命中 `360/400`（卫生规则前为 `0.9498`/`350`）。
 
 ### 实体 BMES 插件
 
