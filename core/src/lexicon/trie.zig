@@ -11,6 +11,8 @@ pub const TempTrie = struct {
     dat_codepoints_view: []const u32 = &.{},
     dat_base_view: []const u32 = &.{},
     dat_check_view: []const u32 = &.{},
+    dat_pos: []const u16 = &.{},
+    dat_pos_owned: std.ArrayListUnmanaged(u16) = .empty,
 
     pub const Child = struct {
         codepoint: u32,
@@ -42,26 +44,30 @@ pub const TempTrie = struct {
         self.dat_codepoints.deinit(self.allocator);
         self.dat_base.deinit(self.allocator);
         self.dat_check.deinit(self.allocator);
+        self.dat_pos_owned.deinit(self.allocator);
     }
 
     pub fn isEmpty(self: *const TempTrie) bool {
         return self.nodes.items.len == 1 and self.nodes.items[0].children.items.len == 0 and self.datBase().len == 0;
     }
 
-    pub fn loadDat(self: *TempTrie, dat_nodes: []const DatNode, codepoints: []const u32, base: []const u32, check: []const u32) !void {
+    pub fn loadDat(self: *TempTrie, dat_nodes: []const DatNode, codepoints: []const u32, base: []const u32, check: []const u32, pos_ids: []const u16) !void {
         try self.loadDatNodes(dat_nodes);
         try self.dat_codepoints.appendSlice(self.allocator, codepoints);
         try self.dat_base.appendSlice(self.allocator, base);
         try self.dat_check.appendSlice(self.allocator, check);
+        try self.dat_pos_owned.appendSlice(self.allocator, pos_ids);
+        self.dat_pos = self.dat_pos_owned.items;
     }
 
-    pub fn loadDatBorrowed(self: *TempTrie, dat_nodes: []const DatNode, codepoints: []const u32, base: []const u32, check: []const u32) void {
+    pub fn loadDatBorrowed(self: *TempTrie, dat_nodes: []const DatNode, codepoints: []const u32, base: []const u32, check: []const u32, pos_ids: []const u16) void {
         for (self.nodes.items) |*node| node.children.deinit(self.allocator);
         self.nodes.clearRetainingCapacity();
         self.dat_nodes = dat_nodes;
         self.dat_codepoints_view = codepoints;
         self.dat_base_view = base;
         self.dat_check_view = check;
+        self.dat_pos = pos_ids;
     }
 
     pub fn insert(self: *TempTrie, word: []const u8, word_id: u32, word_score: f32, pos_id: u16) !void {
@@ -91,7 +97,6 @@ pub const TempTrie = struct {
             var cloned_node = Node{
                 .word_id = node.word_id,
                 .score = node.score,
-                .pos_id = node.pos_id,
             };
             errdefer cloned_node.children.deinit(self.allocator);
             try cloned_node.children.appendSlice(self.allocator, node.children.items);
@@ -132,7 +137,11 @@ pub const TempTrie = struct {
     }
 
     pub fn posId(self: *const TempTrie, node_index: u32) u16 {
-        if (node_index < self.dat_nodes.len) return 0;
+        if (node_index < self.dat_nodes.len) {
+            const word_id = self.dat_nodes[node_index].word_id;
+            if (word_id != 0 and word_id - 1 < self.dat_pos.len) return self.dat_pos[word_id - 1];
+            return 0;
+        }
         return self.nodes.items[node_index].pos_id;
     }
 

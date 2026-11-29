@@ -9,7 +9,7 @@ from collections import deque
 from pathlib import Path
 
 
-MAGIC = b"NXDICT1\0"
+MAGIC = b"NXDICT2\0"
 MAX_FILE_BYTES = 512 * 1024 * 1024
 MAX_LINE_BYTES = 1024 * 1024
 MAX_WORD_BYTES = 0xFFFF
@@ -17,6 +17,16 @@ MAX_CODEPOINTS = 0x110000
 MAX_STATES = 16_000_000
 MAX_ENTRIES = 4_000_000
 MAX_FLOAT32 = 3.4028234663852886e38
+
+# Must match core/src/pos_tags.zig: IDs are part of the NXDICT ABI. Append only.
+POS_TAGS = (
+    "", "a", "ad", "ag", "an", "b", "c", "d", "df", "dg", "e", "f", "g", "h", "i",
+    "j", "k", "l", "m", "mg", "mq", "n", "ng", "nr", "nrfg", "nrt", "ns", "nt",
+    "nz", "nx", "o", "p", "q", "r", "rg", "rr", "rz", "s", "t", "tg", "u", "ud",
+    "ug", "uj", "ul", "uv", "uz", "v", "vd", "vg", "vi", "vn", "vq", "w", "x", "y",
+    "z", "zg",
+)
+POS_INDEX = {tag: index for index, tag in enumerate(POS_TAGS) if tag}
 
 
 def read_rows(path: Path):
@@ -36,15 +46,18 @@ def read_rows(path: Path):
             line = raw.strip()
             if not line or line.startswith("#"):
                 continue
+            tag = ""
             if "\t" in raw:
                 fields = raw.rstrip("\r\n").split("\t")
                 word = fields[0].strip()
                 score_text = fields[1].strip() if len(fields) > 1 else ""
                 score_text = score_text or "1.0"
+                tag = fields[2].strip() if len(fields) > 2 else ""
             else:
                 parts = line.split()
                 word = parts[0] if parts else ""
                 score_text = parts[1] if len(parts) > 1 else "1.0"
+                tag = parts[2] if len(parts) > 2 else ""
             if not word:
                 raise ValueError(f"{path}:{line_no}: empty word")
             if word in seen:
@@ -61,13 +74,13 @@ def read_rows(path: Path):
             seen.add(word)
             if len(seen) > MAX_ENTRIES:
                 raise ValueError(f"{path}:{line_no}: entry count exceeds {MAX_ENTRIES}")
-            yield word, data, score
+            yield word, data, score, POS_INDEX.get(tag, 0)
 
 
 def build_trie(rows):
     nodes = [{"word_id": 0, "score": 0.0, "children": {}}]
     entries = []
-    for word_id, (word, data, score) in enumerate(rows, 1):
+    for word_id, (word, data, score, pos_id) in enumerate(rows, 1):
         node = 0
         for ch in word:
             children = nodes[node]["children"]
@@ -80,7 +93,7 @@ def build_trie(rows):
             node = children[cp]
         nodes[node]["word_id"] = word_id
         nodes[node]["score"] = score
-        entries.append((data, score))
+        entries.append((data, pos_id, score))
     return nodes, entries
 
 
@@ -164,9 +177,13 @@ def build(in_path: Path, out_path: Path) -> tuple[int, int, int]:
                 f.write(struct.pack("<I", item))
             for word_id, score in meta:
                 f.write(struct.pack("<If", word_id, score))
-            for data, score in entries:
-                f.write(struct.pack("<HHf", len(data), 0, score))
+            for data, pos_id, score in entries:
+                f.write(struct.pack("<HHf", len(data), pos_id, score))
                 f.write(data)
+            if f.tell() % 2 == 1:
+                f.write(b"\x00")
+            for _, pos_id, _ in entries:
+                f.write(struct.pack("<H", pos_id))
             f.flush()
             os.fsync(f.fileno())
         os.replace(temp_path, out_path)

@@ -50,7 +50,7 @@ import nexaloid.compat_jieba as jieba
 
 The currently compatible module-level APIs include `cut`, `lcut`, `cut_for_search`, `lcut_for_search`, `load_userdict`, `add_word`, `del_word`, and `suggest_freq`.
 
-`cut` returns an iterator of strings, and `lcut` returns a list. `cut_for_search` uses the conservative `Search` mode, which avoids cross-boundary candidates such as `市长` in `武汉市长江大桥`; use the native `Mode.RECALL_SEARCH` when you need more aggressive recall. `load_userdict` accepts jieba-style `word freq tag` text dictionaries. Passing `tag` to `add_word` emits a warning because POS tagging is unavailable, while `use_paddle=True` raises `NotImplementedError`; `HMM=True` loads the bundled BMES HMM plugin to recover unknown words. Use `nexaloid.Tokenizer` directly when you need offsets, source, score, or batch tokenization.
+`cut` returns an iterator of strings, and `lcut` returns a list. `cut_for_search` uses the conservative `Search` mode, which avoids cross-boundary candidates such as `市长` in `武汉市长江大桥`; use the native `Mode.RECALL_SEARCH` when you need more aggressive recall. `load_userdict` accepts jieba-style `word freq tag` text dictionaries. Passing `tag` to `add_word` emits a warning because the runtime `nx_add_word` ABI has no tag parameter (tagged words must come from a dictionary), while `use_paddle=True` raises `NotImplementedError`; `HMM=True` loads the bundled BMES HMM plugin to recover unknown words. Use `nexaloid.Tokenizer` directly when you need offsets, source, score, or batch tokenization.
 
 ### Node.js
 
@@ -133,7 +133,7 @@ The same switch is exposed through `NxConfig.preserve_whitespace` in the C ABI a
 ## Default Dictionary and Formats
 
 The core engine supports both the text format (`.tsv`) and the binary packed-trie format (`.nxdict`).
-`.nxdict` is compact, about 74 MiB, loads quickly, and can be memory-mapped on Windows. `.tsv` must be parsed and inserted line by line, so startup is slower; it is mainly useful for development and debugging. Use `.nxdict` in production.
+`.nxdict` is compact, about 75 MiB, loads quickly, and can be memory-mapped on Windows. `.tsv` must be parsed and inserted line by line, so startup is slower; it is mainly useful for development and debugging. Use `.nxdict` in production.
 
 Default constructor behavior by binding:
 
@@ -301,7 +301,7 @@ The core is a single Zig library, `libnexaloid`. All language bindings call the 
 | Base dictionary | About 585k words, double-array trie; can be memory-mapped on Windows |
 | User dictionary | Runtime overlay trie, supports TSV or binary NXDICT |
 | Domain overlay | Loaded through `NxConfig.user_dict_path` and handled by the same overlay path |
-| NXDICT binary | Compact packed trie, about 74 MiB, fast loading, mmap-capable |
+| NXDICT binary | Compact packed trie, about 75 MiB, fast loading, mmap-capable |
 
 ### Performance
 
@@ -310,7 +310,7 @@ The core is a single Zig library, `libnexaloid`. All language bindings call the 
 | Batch tokenization | Uses parallel worker threads only when no plugins are loaded. Loading any plugin, including the HMM CandidateProvider, currently serializes batch work because plugin thread safety is not part of the ABI. Callbacks/results are still emitted in input-array order, while token order within each input is unchanged |
 | Long-text segmentation | Splits on sentence boundaries into chunks of at most 512 characters |
 | Lattice index | O(1) candidate edge lookup by start character |
-| Thread model | Without plugins, the same engine can tokenize concurrently. With plugins, callers must serialize calls unless every loaded plugin documents its own thread safety; the plugin ABI does not guarantee it. Do not call `nx_add_word` or `nx_reload_user_dict` while tokenization is running on that engine |
+| Thread model | Without plugins, the same engine can tokenize concurrently. With plugins, batch tokenization stays serialized unless every loaded plugin declares `"thread_safe": true`; a single engine still must not be mutated (`nx_add_word`, `nx_reload_user_dict`) while tokenization is running |
 
 ### Cross-Language Consistency
 
@@ -483,10 +483,16 @@ Every token contains these fields:
 | `start_byte` / `end_byte` | UTF-8 byte offsets in the original input |
 | `start_char` / `end_char` | Unicode codepoint offsets |
 | `word_id` | Dictionary word ID; 0 for unknown and rule tokens |
-| `pos_id` | POS ID, reserved and unresolved in v0.1 |
+| `pos_id` | Stable POS tag ID; `0` means unknown. Resolve it with `nx_pos_tag_name` |
 | `source` | Origin: `base_dict`, `user_dict`, `rule`, `unknown`, or `plugin`; `domain_dict` is reserved |
 | `flags` | Extra metadata; for custom-rule tokens, `flags` is the 1-based index in the JSON rules array |
 | `score` | Internal decoder weight; higher is better. Scores from different sources are added directly and are not forced into a single probability scale |
+
+### Part-of-Speech Tags
+
+Dictionary entries carry a jieba-style tag from the TSV third column (or the NXDICT2 POS section). The core keeps a stable ID table in `core/src/pos_tags.zig`: `0` is unknown, then `a, ad, ag, an, b, c, d, df, dg, e, f, g, h, i, j, k, l, m, mg, mq, n, ng, nr, nrfg, nrt, ns, nt, nz, nx, o, p, q, r, rg, rr, rz, s, t, tg, u, ud, ug, uj, ul, uv, uz, v, vd, vg, vi, vn, vq, w, x, y, z, zg`. IDs are append-only.
+
+`const char *nx_pos_tag_name(uint16_t pos_id)` returns a static tag name, or `NULL` for `0`/out-of-range. Python exposes `token.pos`, Rust `token.pos()`, Go `token.Pos`, Node.js `token.pos`, and Zig `token.posName()`; C/C++ call the ABI directly. A runtime `add_word(word, freq, tag)` still warns because the `nx_add_word` ABI has no tag parameter; ship tagged words through a TSV/NXDICT dictionary instead.
 
 ---
 
@@ -505,6 +511,8 @@ The command auto-detects an installed `jieba` package; otherwise pass `--jieba-d
 ```powershell
 python tools/nxdict_builder.py data/dict/nexaloid.tsv data/dict/nexaloid.nxdict
 ```
+
+The builder emits the `NXDICT2` layout: the double-array metadata keeps `(word_id, score)` and a trailing `uint16` POS array is indexed by `word_id - 1`. The loader still accepts legacy `NXDICT1` files, but their tokens resolve to `pos_id = 0`.
 
 ### Validate Overlay
 

@@ -75,6 +75,7 @@ type Token struct {
 	EndChar   uint32
 	WordID    uint32
 	PosID     uint16
+	Pos       string
 	Source    Source
 	Flags     uint16
 	Score     float32
@@ -279,10 +280,19 @@ func nxGoTokenCallback(token *C.NxToken, text *C.char, textLen C.size_t, userDat
 		EndChar:   uint32(token.end_char),
 		WordID:    uint32(token.word_id),
 		PosID:     uint16(token.pos_id),
+		Pos:       posTagName(uint16(token.pos_id)),
 		Source:    Source(token.source),
 		Flags:     uint16(token.flags),
 		Score:     float32(token.score),
 	})
+}
+
+func posTagName(posID uint16) string {
+	name := C.nx_pos_tag_name(C.uint16_t(posID))
+	if name == nil {
+		return ""
+	}
+	return C.GoString(name)
 }
 
 func statusError(status C.NxStatus) error {

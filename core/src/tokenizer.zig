@@ -61,12 +61,12 @@ pub const Tokenizer = struct {
         return self.trie.isEmpty();
     }
 
-    pub fn loadDatDict(self: *Tokenizer, nodes: []const DatNode, codepoints: []const u32, base: []const u32, check: []const u32) !void {
-        try self.trie.loadDat(nodes, codepoints, base, check);
+    pub fn loadDatDict(self: *Tokenizer, nodes: []const DatNode, codepoints: []const u32, base: []const u32, check: []const u32, pos_ids: []const u16) !void {
+        try self.trie.loadDat(nodes, codepoints, base, check, pos_ids);
     }
 
-    pub fn loadDatDictBorrowed(self: *Tokenizer, nodes: []const DatNode, codepoints: []const u32, base: []const u32, check: []const u32) void {
-        self.trie.loadDatBorrowed(nodes, codepoints, base, check);
+    pub fn loadDatDictBorrowed(self: *Tokenizer, nodes: []const DatNode, codepoints: []const u32, base: []const u32, check: []const u32, pos_ids: []const u16) void {
+        self.trie.loadDatBorrowed(nodes, codepoints, base, check, pos_ids);
     }
 
     pub fn tokenize(self: *const Tokenizer, text: []const u8) !std.ArrayListUnmanaged(types.NxEdge) {

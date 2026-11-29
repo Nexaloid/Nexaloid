@@ -116,6 +116,10 @@ typedef void (*NxBatchTokenCallback)(
 /* Return the native runtime semantic version. The static string must not be freed. */
 const char *nx_runtime_version(void);
 
+/* Return the stable POS tag name for a token's pos_id, or NULL when unknown.
+   The static string must not be freed. */
+const char *nx_pos_tag_name(uint16_t pos_id);
+
 /* Create an engine. On success, callers must release it with nx_engine_free.
    Configuration strings are borrowed only for this call. */
 NxStatus nx_engine_new(const NxConfig *config, NxEngine **out_engine);

@@ -145,6 +145,12 @@ static void on_token(const NxToken *token, const char *text, size_t text_len, vo
   SET_TOKEN_PROPERTY(napi_create_uint32(env, token->end_char, &value), "endChar");
   SET_TOKEN_PROPERTY(napi_create_uint32(env, token->word_id, &value), "wordId");
   SET_TOKEN_PROPERTY(napi_create_uint32(env, token->pos_id, &value), "posId");
+  if (nx_pos_tag_name(token->pos_id) != NULL) {
+    SET_TOKEN_PROPERTY(
+        napi_create_string_utf8(env, nx_pos_tag_name(token->pos_id), NAPI_AUTO_LENGTH, &value), "pos");
+  } else {
+    SET_TOKEN_PROPERTY(napi_get_undefined(env, &value), "pos");
+  }
   SET_TOKEN_PROPERTY(napi_create_uint32(env, token->source, &value), "source");
   SET_TOKEN_PROPERTY(napi_create_string_utf8(env, source_name(token->source), NAPI_AUTO_LENGTH, &value), "sourceName");
   SET_TOKEN_PROPERTY(napi_create_uint32(env, token->flags, &value), "flags");

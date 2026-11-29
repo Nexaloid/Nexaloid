@@ -38,9 +38,15 @@ pub const Token = struct {
     end_byte: u32,
     start_char: u32,
     end_char: u32,
+    pos_id: u16,
     source: Source,
     flags: u16,
     score: f32,
+
+    pub fn posName(self: Token) ?[:0]const u8 {
+        const name = c.nx_pos_tag_name(self.pos_id) orelse return null;
+        return std.mem.span(name);
+    }
 
     pub fn customRuleIndex(self: Token) ?u16 {
         return if (self.source == .rule and self.flags != 0) self.flags else null;
@@ -99,6 +105,7 @@ fn onToken(token_ptr: [*c]const c.NxToken, _: [*c]const u8, _: usize, user_data:
         .end_byte = token.end_byte,
         .start_char = token.start_char,
         .end_char = token.end_char,
+        .pos_id = token.pos_id,
         .source = @enumFromInt(token.source),
         .flags = token.flags,
         .score = token.score,

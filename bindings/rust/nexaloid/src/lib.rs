@@ -138,6 +138,11 @@ pub struct Token {
 }
 
 impl Token {
+    /// Returns the stable POS tag name, for example `"ns"` for a place name.
+    pub fn pos(&self) -> Option<&'static str> {
+        sys::pos_tag_name(self.pos_id)
+    }
+
     /// Returns the custom rule's 1-based JSON array index.
     pub const fn custom_rule_index(&self) -> Option<u16> {
         if matches!(self.source, Source::Rule) && self.flags != 0 {
@@ -438,6 +443,14 @@ mod tests {
 
     fn texts(tokens: Vec<super::Token>) -> Vec<String> {
         tokens.into_iter().map(|token| token.text).collect()
+    }
+
+    #[test]
+    fn pos_tags_resolve() {
+        let tokenizer = Tokenizer::new_default().unwrap();
+        let tokens = tokenizer.tokenize("南京市长江大桥", Mode::Accurate).unwrap();
+        assert_eq!(tokens[0].pos(), Some("ns"));
+        assert_eq!(tokens[1].pos(), Some("n"));
     }
 
     #[test]

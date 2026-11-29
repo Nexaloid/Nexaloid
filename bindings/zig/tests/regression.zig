@@ -15,6 +15,10 @@ pub fn main() !void {
     defer tokenizer.deinit();
 
     try expect(&tokenizer, "南京市长江大桥", &.{ "南京市", "长江大桥" });
+    var tagged = try tokenizer.tokenize(std.heap.page_allocator, "南京市长江大桥", .accurate);
+    defer tagged.deinit(std.heap.page_allocator);
+    try std.testing.expectEqualStrings("ns", tagged.items[0].posName().?);
+    try std.testing.expectEqualStrings("n", tagged.items[1].posName().?);
     try expect(&tokenizer, "我们在日本东京做RAG中文检索实验", &.{ "我们", "在", "日本", "东京", "做", "RAG", "中文", "检索", "实验" });
     try expect(&tokenizer, "我爱北京天安门", &.{ "我", "爱", "北京", "天安门" });
     try expect(&tokenizer, "长春市长春节前发表讲话", &.{ "长春", "市长", "春节前", "发表", "讲话" });

@@ -50,7 +50,7 @@ import nexaloid.compat_jieba as jieba
 
 当前兼容的模块级 API 包括 `cut`、`lcut`、`cut_for_search`、`lcut_for_search`、`load_userdict`、`add_word`、`del_word` 和 `suggest_freq`。
 
-`cut` 返回字符串迭代器，`lcut` 返回列表。`cut_for_search` 使用保守的 `Search` 模式，会避免如 `武汉市长江大桥` 中 `市长` 这类跨边界候选；需更激进召回时请直接使用原生 `Mode.RECALL_SEARCH`。`load_userdict` 接受 jieba 风格的 `word freq tag` 文本词典。`add_word` 传入 `tag` 时会警告当前不支持词性标注，`use_paddle=True` 会抛出 `NotImplementedError`；`HMM=True` 会加载内置 BMES HMM 插件来恢复未知词。需要 offset、source、score 或批处理时，请直接使用 `nexaloid.Tokenizer`。
+`cut` 返回字符串迭代器，`lcut` 返回列表。`cut_for_search` 使用保守的 `Search` 模式，会避免如 `武汉市长江大桥` 中 `市长` 这类跨边界候选；需更激进召回时请直接使用原生 `Mode.RECALL_SEARCH`。`load_userdict` 接受 jieba 风格的 `word freq tag` 文本词典。`add_word` 传入 `tag` 时会警告：运行时 `nx_add_word` ABI 没有 tag 参数（带词性词条需来自词典），`use_paddle=True` 会抛出 `NotImplementedError`；`HMM=True` 会加载内置 BMES HMM 插件来恢复未知词。需要 offset、source、score 或批处理时，请直接使用 `nexaloid.Tokenizer`。
 
 ### Node.js
 
@@ -133,7 +133,7 @@ print(tokenizer.lcut("中文 English\t混排\n第二行"))
 ## 默认词典与格式
 
 核心引擎同时支持文本格式（`.tsv`）和二进制 packed trie 格式（`.nxdict`）。  
-`.nxdict` 体积紧凑（约 74 MiB），加载迅速，Windows 上可 mmap；`.tsv` 需逐行解析插入，启动较慢，主要用于开发和调试。生产环境推荐使用 `.nxdict`。
+`.nxdict` 体积紧凑（约 75 MiB），加载迅速，Windows 上可 mmap；`.tsv` 需逐行解析插入，启动较慢，主要用于开发和调试。生产环境推荐使用 `.nxdict`。
 
 各语言绑定的默认构造行为：
 
@@ -301,7 +301,7 @@ UTF-8 text
 | 基础词典 | 约 58.5 万词，双数组 trie；Windows 上可 mmap |
 | 用户词典 | 运行时 overlay trie，支持 TSV 或二进制 NXDICT |
 | 领域 overlay | 通过 `NxConfig.user_dict_path` 加载，走同一 overlay 路径 |
-| NXDICT 二进制 | 紧凑 packed trie，约 74 MiB，加载快、可 mmap |
+| NXDICT 二进制 | 紧凑 packed trie，约 75 MiB，加载快、可 mmap |
 
 ### 性能
 
@@ -483,10 +483,16 @@ NxStatus  nx_load_plugin(NxEngine *engine, const char *plugin_path,
 | `start_byte` / `end_byte` | 原始输入中的 UTF‑8 字节偏移 |
 | `start_char` / `end_char` | Unicode 码点偏移 |
 | `word_id` | 词典词 ID（unknown / rule token 为 0） |
-| `pos_id` | 词性 ID（v0.1 中保留且未解析） |
+| `pos_id` | 稳定词性 ID，`0` 表示未知，用 `nx_pos_tag_name` 解析 |
 | `source` | 来源：`base_dict`、`user_dict`、`rule`、`unknown` 或 `plugin`；`domain_dict` 保留 |
 | `flags` | 附加元数据；对于自定义规则 token，`flags` 为 JSON 规则数组的 1‑based 索引 |
 | `score` | 解码器内部权重，越高越好；不同来源分数直接相加，不强制统一概率量纲 |
+
+### 词性标注
+
+词典词条从 TSV 第三列（或 NXDICT2 的词性区）携带 jieba 风格 tag。核心在 `core/src/pos_tags.zig` 维护稳定 ID 表：`0` 为未知，随后为 `a, ad, ag, an, b, c, d, df, dg, e, f, g, h, i, j, k, l, m, mg, mq, n, ng, nr, nrfg, nrt, ns, nt, nz, nx, o, p, q, r, rg, rr, rz, s, t, tg, u, ud, ug, uj, ul, uv, uz, v, vd, vg, vi, vn, vq, w, x, y, z, zg`，只允许追加。
+
+`nx_pos_tag_name(uint16_t pos_id)` 返回静态 tag 名，`0` 或越界返回 `NULL`。Python 暴露 `token.pos`，Rust 为 `token.pos()`，Go 为 `token.Pos`，Node.js 为 `token.pos`，Zig 为 `token.posName()`；C/C++ 直接调用 ABI。运行时 `add_word(word, freq, tag)` 仍会警告，因为 `nx_add_word` ABI 没有 tag 参数；带词性词条请通过 TSV/NXDICT 词典提供。
 
 ---
 
@@ -505,6 +511,8 @@ python tools/dict_builder.py --out data/dict/nexaloid.tsv
 ```powershell
 python tools/nxdict_builder.py data/dict/nexaloid.tsv data/dict/nexaloid.nxdict
 ```
+
+构建器输出 `NXDICT2` 布局：双数组元数据仍为 `(word_id, score)`，末尾追加按 `word_id - 1` 索引的 `uint16` 词性数组。加载器仍兼容旧 `NXDICT1` 文件，但其 token 的 `pos_id` 为 `0`。
 
 ### 验证 overlay
 
