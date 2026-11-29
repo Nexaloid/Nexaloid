@@ -86,7 +86,7 @@ typedef struct {
     uint32_t end_char;
     /* Dictionary word id; rule and unknown tokens may use 0. */
     uint32_t word_id;
-    /* POS id. v0.1 keeps the field but does not resolve POS tags yet. */
+    /* Stable POS tag id; 0 means unknown. Resolve with nx_pos_tag_name. */
     uint16_t pos_id;
     /* NxSource value describing where the token came from. */
     uint16_t source;
