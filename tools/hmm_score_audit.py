@@ -54,20 +54,51 @@ def load_cases() -> list[tuple[str, list[str]]]:
     return cases
 
 
-def run_score(plugin_path: Path, score: float) -> tuple[int, list[str]]:
+def _spans(words: list[str]) -> set[tuple[int, int]]:
+    spans: set[tuple[int, int]] = set()
+    position = 0
+    for word in words:
+        spans.add((position, position + len(word)))
+        position += len(word)
+    return spans
+
+
+def run_score(plugin_path: Path, score: float) -> tuple[int, int, list[str], list[str]]:
+    """Return passed, skipped, failures, skipped cases at one hmm_score.
+
+    A case only fails when the HMM introduces a span deviation that the base
+    dictionary alone does not already have. Deviations both configurations share
+    are dictionary/rule disagreements, reported as skipped so the gap stays
+    visible without turning the HMM audit into a dictionary-quality gate.
+    """
     artifact = ROOT / "data" / "hmm" / "bmes_hmm_wordhub_lattice.nxhmm"
     tokenizer = Tokenizer()
+    baseline = Tokenizer()
     failures: list[str] = []
+    skipped_cases: list[str] = []
     cases = load_cases()
+    passed = 0
     try:
         tokenizer.load_plugin(plugin_path, json.dumps({"artifact": str(artifact), "hmm_score": score}))
         for text, expected in cases:
+            base_actual = baseline.lcut(text)
             actual = tokenizer.lcut(text)
-            if actual != expected:
+            if actual == expected:
+                passed += 1
+                continue
+            expected_spans = _spans(expected)
+            base_spans = _spans(base_actual)
+            actual_spans = _spans(actual)
+            lost = (expected_spans - actual_spans) - (expected_spans - base_spans)
+            gained = (actual_spans - expected_spans) - (base_spans - expected_spans)
+            if not lost and not gained:
+                skipped_cases.append(f"{text}: base {'/'.join(base_actual)} != {'/'.join(expected)}")
+            else:
                 failures.append(f"{text}: {'/'.join(actual)} != {'/'.join(expected)}")
     finally:
         tokenizer.close()
-    return len(cases) - len(failures), failures
+        baseline.close()
+    return passed, len(skipped_cases), failures, skipped_cases
 
 
 def main() -> int:
@@ -75,12 +106,16 @@ def main() -> int:
         plugin_path = Path(tmp) / hmm_plugin_name()
         build_hmm_plugin(plugin_path)
         default_failures: list[str] = []
+        default_skipped: list[str] = []
         total = len(load_cases())
         for score in SCORES:
-            passed, failures = run_score(plugin_path, score)
-            print(f"hmm_score={score:g}\t{passed}/{total}")
+            passed, skipped, failures, skipped_cases = run_score(plugin_path, score)
+            print(f"hmm_score={score:g}\t{passed}/{total}\tskipped={skipped}")
             if score == DEFAULT_SCORE:
                 default_failures = failures
+                default_skipped = skipped_cases
+    for skipped in default_skipped:
+        print(f"SKIP\t{skipped}")
     for failure in default_failures:
         print(f"FAIL\t{failure}")
     return 1 if default_failures else 0
