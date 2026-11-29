@@ -1,4 +1,5 @@
 from .token import Token
+from .normalization import NormalizedText, NormalizedToken, NormalizationError, normalize_with_offsets, tokenize_normalized
 from .tokenizer import (
     Mode,
     Tokenizer,
@@ -21,6 +22,11 @@ except PackageNotFoundError:
 __all__ = [
     "Mode",
     "Token",
+    "NormalizedText",
+    "NormalizedToken",
+    "NormalizationError",
+    "normalize_with_offsets",
+    "tokenize_normalized",
     "Tokenizer",
     "entity_artifact_path",
     "entity_manifest",

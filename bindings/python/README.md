@@ -2,6 +2,10 @@
 
 Python bindings for the Nexaloid Chinese tokenizer.
 
+## Opt-in normalization with offsets
+
+Normalization is not enabled in the native tokenizer path. Use `normalize_with_offsets` when matching normalized text while preserving original slices. `NormalizedToken` keeps both normalized and original text; partial source-run token boundaries raise `NormalizationError` in strict mode.
+
 The wheel bundles the native library and the default dictionary, so normal use does not need a separate dictionary file.
 
 ## Install
