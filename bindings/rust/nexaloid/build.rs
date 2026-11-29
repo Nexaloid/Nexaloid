@@ -1,11 +1,19 @@
-use std::{env, fs, path::PathBuf};
+use std::{env, fs, path::{Path, PathBuf}};
 
 fn profile_dir() -> PathBuf {
     let out_dir = PathBuf::from(env::var_os("OUT_DIR").expect("OUT_DIR"));
+    // Cargo lays build output out as `<target>/<profile>/build/<pkg>[/<hash>]/out`
+    // in both the old and the cargo 1.100+ nested layouts. The nearest ancestor
+    // named "build" is cargo's build-script directory, so its parent is the
+    // profile directory (which may be a custom profile name such as "portable").
+    if let Some(dir) = out_dir
+        .ancestors()
+        .find(|path| path.file_name().is_some_and(|name| name == "build"))
+        .and_then(Path::parent)
+    {
+        return dir.to_path_buf();
+    }
     let profile = env::var("PROFILE").unwrap_or_else(|_| "debug".to_string());
-    // Cargo 1.100 nests build output as `build/<pkg>/<hash>/out`, so counting
-    // ancestors is unreliable. The profile directory is the ancestor named after
-    // the active profile ("debug", "release", or a custom profile name).
     if let Some(dir) = out_dir
         .ancestors()
         .find(|path| path.file_name().and_then(|name| name.to_str()) == Some(profile.as_str()))
