@@ -20,6 +20,16 @@ fn copy_file(src: &Path, dst: &Path) {
 
 fn profile_dir() -> PathBuf {
     let out_dir = PathBuf::from(env::var_os("OUT_DIR").expect("OUT_DIR"));
+    let profile = env::var("PROFILE").unwrap_or_else(|_| "debug".to_string());
+    // Cargo 1.100 nests build output as `build/<pkg>/<hash>/out`, so counting
+    // ancestors is unreliable. The profile directory is the ancestor named after
+    // the active profile ("debug", "release", or a custom profile name).
+    if let Some(dir) = out_dir
+        .ancestors()
+        .find(|path| path.file_name().and_then(|name| name.to_str()) == Some(profile.as_str()))
+    {
+        return dir.to_path_buf();
+    }
     out_dir
         .ancestors()
         .nth(3)
