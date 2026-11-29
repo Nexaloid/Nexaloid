@@ -73,10 +73,36 @@ pub fn runtime_version_ptr() -> *const c_char {
     }
 }
 
+pub fn pos_tag_name(pos_id: u16) -> Option<&'static str> {
+    #[cfg(windows)]
+    unsafe {
+        let module = get_module_handle_a(b"nexaloid.dll\0".as_ptr().cast());
+        if module.is_null() {
+            return None;
+        }
+        let symbol = get_proc_address(module, b"nx_pos_tag_name\0".as_ptr().cast());
+        if symbol.is_null() {
+            return None;
+        }
+        let function: unsafe extern "C" fn(u16) -> *const c_char = std::mem::transmute(symbol);
+        c_str(function(pos_id))
+    }
+    #[cfg(not(windows))]
+    unsafe {
+        c_str(nx_pos_tag_name(pos_id))
+    }
+}
+
+fn c_str(ptr: *const c_char) -> Option<&'static str> {
+    if ptr.is_null() {
+        return None;
+    }
+    unsafe { std::ffi::CStr::from_ptr(ptr).to_str().ok() }
+}
+
 pub fn bundled_dict_path() -> PathBuf {
     bundled_data_path("dict/nexaloid.nxdict")
 }
-
 pub fn bundled_hmm_artifact_path() -> PathBuf {
     bundled_data_path("hmm/bmes_hmm_wordhub_lattice.nxhmm")
 }
@@ -194,6 +220,7 @@ extern "C" {
     // Raw C ABI declarations. Higher-level crates should use nexaloid instead of calling these directly.
     #[cfg(not(windows))]
     pub fn nx_runtime_version() -> *const c_char;
+    pub fn nx_pos_tag_name(pos_id: u16) -> *const c_char;
     pub fn nx_engine_new(config: *const NxConfig, out_engine: *mut *mut NxEngine) -> NxStatus;
     pub fn nx_engine_free(engine: *mut NxEngine);
     pub fn nx_set_rule_config(

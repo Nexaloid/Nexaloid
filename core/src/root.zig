@@ -1,5 +1,6 @@
 pub const scanner = @import("scanner/utf8.zig");
 pub const types = @import("types.zig");
+pub const pos_tags = @import("pos_tags.zig");
 pub const trie = @import("lexicon/trie.zig");
 pub const matcher = @import("matcher/matcher.zig");
 pub const rule_matcher = @import("matcher/rule_matcher.zig");
@@ -12,6 +13,7 @@ pub const ffi = @import("nexaloid_ffi.zig");
 test {
     _ = scanner;
     _ = types;
+    _ = pos_tags;
     _ = trie;
     _ = matcher;
     _ = rule_matcher;

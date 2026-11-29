@@ -53,6 +53,10 @@ struct Token {
     float score;
 };
 
+inline const char* pos_tag_name(uint16_t pos_id) {
+    return nx_pos_tag_name(pos_id);
+}
+
 class Error : public std::runtime_error {
 public:
     explicit Error(NxStatus status)

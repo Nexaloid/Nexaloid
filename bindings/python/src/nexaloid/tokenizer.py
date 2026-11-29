@@ -102,6 +102,18 @@ _HMM_MANIFEST = "bmes_hmm_wordhub_lattice.manifest.json"
 _ENTITY_ARTIFACT = "entity_bmes_perceptron.nxbmes"
 _ENTITY_MANIFEST = "entity_bmes_perceptron.manifest.json"
 _DELETED_WORD_SCORE = -1_000_000.0
+_POS_NAMES: dict[int, str | None] = {0: None}
+
+
+def _pos_name(pos_id: int) -> str | None:
+    """Resolve the stable POS tag ID through the core's static table."""
+    cached = _POS_NAMES.get(pos_id)
+    if cached is not None or pos_id in _POS_NAMES:
+        return cached
+    raw = _LIB.nx_pos_tag_name(pos_id)
+    name = raw.decode("utf-8") if raw else None
+    _POS_NAMES[pos_id] = name
+    return name
 _MAX_HMM_SEARCH_CHARS = 256
 _MAX_HMM_SEARCH_CACHE = 1024
 
@@ -338,6 +350,8 @@ _LIB.nx_reload_user_dict.argtypes = [ctypes.c_void_p, ctypes.c_char_p]
 _LIB.nx_reload_user_dict.restype = ctypes.c_int
 _LIB.nx_status_message.argtypes = [ctypes.c_int]
 _LIB.nx_status_message.restype = ctypes.c_char_p
+_LIB.nx_pos_tag_name.argtypes = [ctypes.c_uint16]
+_LIB.nx_pos_tag_name.restype = ctypes.c_char_p
 
 
 class NexaloidError(RuntimeError):
@@ -587,7 +601,7 @@ class Tokenizer:
                             end_byte=token.end_byte,
                             start_char=token.start_char,
                             end_char=token.end_char,
-                            pos=None,
+                            pos=_pos_name(int(token.pos_id)),
                             source=_SOURCES.get(token.source, "unknown"),
                             score=float(token.score),
                             flags=int(token.flags),
@@ -641,7 +655,7 @@ class Tokenizer:
                             end_byte=token.end_byte,
                             start_char=token.start_char,
                             end_char=token.end_char,
-                            pos=None,
+                            pos=_pos_name(int(token.pos_id)),
                             source=_SOURCES.get(token.source, "unknown"),
                             score=float(token.score),
                             flags=int(token.flags),

@@ -492,7 +492,9 @@ def check_nxdict_builder_rejects_invalid_rows() -> None:
 
         default_score = root / "default-score.tsv"
         default_score.write_bytes("兼容词\t\n".encode("utf-8"))
-        assert list(read_nxdict_rows(default_score))[0][2] == 1.0
+        row = list(read_nxdict_rows(default_score))[0]
+        assert row[2] == 1.0
+        assert row[3] == 0
 
 
 def check_rust_sys_hmm_artifact_synced() -> None:
@@ -503,6 +505,34 @@ def check_rust_sys_hmm_artifact_synced() -> None:
 
 def check_plugin_integration() -> None:
     assert plugin_integration_main() == 0
+
+
+def check_pos_tags() -> None:
+    tokenizer = Tokenizer()
+    try:
+        tokens = tokenizer.tokenize("南京市长江大桥")
+        assert [token.pos for token in tokens] == ["ns", "n"], tokens
+        rule_token = tokenizer.tokenize("🙂")[0]
+        assert rule_token.pos is None, rule_token
+    finally:
+        tokenizer.close()
+
+    with tempfile.TemporaryDirectory() as tmp:
+        tsv = Path(tmp) / "tagged.tsv"
+        tsv.write_text("南京市\t20.0\tns\n长江大桥\t20.0\tn\n研究\t15.0\tv\n", encoding="utf-8")
+        from_dict = Tokenizer(dict_path=tsv)
+        try:
+            assert [token.pos for token in from_dict.tokenize("南京市长江大桥研究")] == ["ns", "n", "v"]
+        finally:
+            from_dict.close()
+
+        binary = Path(tmp) / "tagged.nxdict"
+        build_nxdict(tsv, binary)
+        from_binary = Tokenizer(dict_path=binary)
+        try:
+            assert [token.pos for token in from_binary.tokenize("南京市长江大桥研究")] == ["ns", "n", "v"]
+        finally:
+            from_binary.close()
 
 
 def check_hmm_score_audit() -> None:
@@ -526,6 +556,7 @@ def main() -> int:
         check_invalid_mode,
         check_nxdict_userdict,
         check_nxdict_builder_rejects_invalid_rows,
+        check_pos_tags,
         check_del_word_falls_back,
         check_del_word_base_falls_back,
         check_token_coverage,

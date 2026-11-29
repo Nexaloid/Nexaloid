@@ -23,6 +23,9 @@ func TestTokenize(t *testing.T) {
 	if tokens[0].Text != "南京市" || tokens[1].Text != "长江大桥" {
 		t.Fatalf("unexpected tokens: %#v", tokens)
 	}
+	if tokens[0].Pos != "ns" || tokens[1].Pos != "n" {
+		t.Fatalf("unexpected POS tags: %#v", tokens)
+	}
 }
 
 func TestPreserveWhitespace(t *testing.T) {

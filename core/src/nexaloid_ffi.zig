@@ -13,10 +13,12 @@ const rule_matcher = @import("matcher/rule_matcher.zig");
 const plugin_mod = @import("plugin/loader.zig");
 const scanner = @import("scanner/utf8.zig");
 const types = @import("types.zig");
+const pos_tags = @import("pos_tags.zig");
 const trie_mod = @import("lexicon/trie.zig");
 
 const allocator = std.heap.c_allocator;
 const dict_magic_v4 = "NXDICT1\x00";
+const dict_magic_v5 = "NXDICT2\x00";
 const runtime_version = "0.0.0-dev.0";
 
 const NxStatus = enum(c_int) {
@@ -81,6 +83,10 @@ pub const NxEngine = struct {
 
 export fn nx_runtime_version() callconv(.c) [*:0]const u8 {
     return runtime_version;
+}
+
+export fn nx_pos_tag_name(pos_id: u16) callconv(.c) ?[*:0]const u8 {
+    return pos_tags.nameOf(pos_id);
 }
 
 export fn nx_engine_new(config: ?*const NxConfig, out_engine: ?*?*NxEngine) callconv(.c) NxStatus {
@@ -519,10 +525,14 @@ fn loadMappedDat(engine: *NxEngine, path: [*:0]const u8) !bool {
     var mapping = try mapFileReadOnly(path);
     errdefer mapping.close();
     const data = mapping.data;
-    if (data.len < dict_magic_v4.len + 12 or !std.mem.eql(u8, data[0..dict_magic_v4.len], dict_magic_v4)) return false;
+    // Only the NXDICT2 layout carries POS IDs for zero-copy DAT matching.
+    if (data.len < dict_magic_v5.len + 12 or !std.mem.eql(u8, data[0..dict_magic_v5.len], dict_magic_v5)) {
+        mapping.close();
+        return false;
+    }
 
     const layout = try parseBinaryDict(data);
-    engine.tokenizer.loadDatDictBorrowed(layout.nodes, layout.codepoints, layout.base, layout.check);
+    engine.tokenizer.loadDatDictBorrowed(layout.nodes, layout.codepoints, layout.base, layout.check, layout.pos_ids);
     engine.next_word_id = layout.max_word_id + 1;
     engine.dict_mapping = mapping;
     return true;
@@ -543,7 +553,8 @@ fn isBinaryDict(path: [*:0]const u8) !bool {
     defer _ = c.fclose(file);
     var header: [dict_magic_v4.len]u8 = undefined;
     const n = c.fread(&header, 1, header.len, file);
-    return n == header.len and std.mem.eql(u8, &header, dict_magic_v4);
+    return n == header.len and
+        (std.mem.eql(u8, &header, dict_magic_v4) or std.mem.eql(u8, &header, dict_magic_v5));
 }
 
 fn loadTextDictFile(engine: *NxEngine, path: [*:0]const u8, target: DictTarget) !void {
@@ -568,12 +579,15 @@ fn loadTextDict(engine: *NxEngine, data: []const u8, target: DictTarget) !void {
         line = std.mem.trim(u8, line[word_end..], " \t");
         const score_end = std.mem.indexOfAny(u8, line, "\t ") orelse line.len;
         const score = if (score_end == 0) 1.0 else std.fmt.parseFloat(f32, line[0..score_end]) catch 1.0;
+        const tag_text = std.mem.trim(u8, line[score_end..], " \t");
+        const tag_end = std.mem.indexOfAny(u8, tag_text, "\t ") orelse tag_text.len;
+        const pos_id = pos_tags.idOf(tag_text[0..tag_end]);
         try validateDictionaryWord(word, score);
         const word_id = try nextWordId(&next_id);
         if (target == .base) {
-            try engine.tokenizer.addBaseWord(word, word_id, score, 0);
+            try engine.tokenizer.addBaseWord(word, word_id, score, pos_id);
         } else {
-            try staged_user.?.insert(word, word_id, score, 0);
+            try staged_user.?.insert(word, word_id, score, pos_id);
         }
     }
 
@@ -591,7 +605,7 @@ fn loadBinaryDict(engine: *NxEngine, data: []const u8, target: DictTarget) !void
     const layout = try parseBinaryDict(data);
 
     if (target == .base and engine.tokenizer.isDictEmpty()) {
-        try engine.tokenizer.loadDatDict(layout.nodes, layout.codepoints, layout.base, layout.check);
+        try engine.tokenizer.loadDatDict(layout.nodes, layout.codepoints, layout.base, layout.check, layout.pos_ids);
         engine.next_word_id = layout.max_word_id + 1;
         return;
     }
@@ -613,6 +627,8 @@ const BinaryDictLayout = struct {
     entries_offset: usize,
     entry_count: u32,
     max_word_id: u32,
+    /// POS ID per word ID (index = word_id - 1); empty for NXDICT1 files.
+    pos_ids: []const u16 = &.{},
 };
 
 const BinaryEntryApplyContext = struct {
@@ -626,7 +642,9 @@ fn applyBinaryEntry(ctx: *BinaryEntryApplyContext, word: []const u8, score: f32,
 
 fn parseBinaryDict(data: []const u8) !BinaryDictLayout {
     if (data.len > max_dict_file_bytes or data.len < dict_magic_v4.len + 12) return error.InvalidDictionary;
-    if (!std.mem.eql(u8, data[0..dict_magic_v4.len], dict_magic_v4)) return error.InvalidDictionary;
+    const is_v5 = std.mem.eql(u8, data[0..dict_magic_v5.len], dict_magic_v5);
+    const is_v4 = std.mem.eql(u8, data[0..dict_magic_v4.len], dict_magic_v4);
+    if (!is_v5 and !is_v4) return error.InvalidDictionary;
 
     var offset: usize = dict_magic_v4.len;
     const code_count = readU32(data, &offset) orelse return error.InvalidDictionary;
@@ -641,9 +659,14 @@ fn parseBinaryDict(data: []const u8) !BinaryDictLayout {
     const check = try sliceAs(u32, data, &offset, state_count);
     const nodes = try sliceAs(tokenizer_mod.Tokenizer.DatNode, data, &offset, state_count);
     const max_word_id = try validateDat(codepoints, base, check, nodes, entry_count);
-    const end = try walkBinaryEntries(data, offset, entry_count, {}, struct {
+    var end = try walkBinaryEntries(data, offset, entry_count, {}, struct {
         fn validate(_: void, _: []const u8, _: f32, _: u16) !void {}
     }.validate);
+    var pos_ids: []const u16 = &.{};
+    if (is_v5) {
+        if (end % 2 == 1) end += 1;
+        pos_ids = try sliceAs(u16, data, &end, entry_count);
+    }
     if (end != data.len) return error.InvalidDictionary;
 
     return .{
@@ -654,6 +677,7 @@ fn parseBinaryDict(data: []const u8) !BinaryDictLayout {
         .entries_offset = offset,
         .entry_count = entry_count,
         .max_word_id = max_word_id,
+        .pos_ids = pos_ids,
     };
 }
 
@@ -880,8 +904,8 @@ test "dictionary words reject empty and non-finite scores" {
 }
 
 test "binary dictionary rejects excessive counts before slicing" {
-    var data = [_]u8{0} ** (dict_magic_v4.len + 12);
-    @memcpy(data[0..dict_magic_v4.len], dict_magic_v4);
+    var data = [_]u8{0} ** (dict_magic_v5.len + 12);
+    @memcpy(data[0..dict_magic_v5.len], dict_magic_v5);
     std.mem.writeInt(u32, data[8..12], 0, .little);
     std.mem.writeInt(u32, data[12..16], max_dict_states + 1, .little);
     std.mem.writeInt(u32, data[16..20], 0, .little);
