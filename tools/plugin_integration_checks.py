@@ -127,6 +127,27 @@ def assert_hmm_plugin_tokenizer(plugin_path: Path) -> None:
     try:
         tokenizer.load_plugin(plugin_path, str(artifact_path))
         assert [token.text for token in tokenizer.tokenize("并参与杭算项目")] == ["并", "参与", "杭算", "项目"]
+        # Knowledge already in the base dictionary must keep its provenance and span.
+        research = tokenizer.tokenize("研究生命起源")
+        assert [token.text for token in research] == ["研究", "生命", "起源"]
+        assert all(token.source == "base_dict" for token in research)
+        assert [token.text for token in tokenizer.tokenize("阿里巴巴杭研团队负责检索项目")] == [
+            "阿里巴巴", "杭研", "团队", "负责", "检索", "项目",
+        ]
+        # Unknown-word merging stops at the artifact's max_unknown_len (2).
+        assert [token.text for token in tokenizer.tokenize("他来到了网易杭研大厦")] == [
+            "他", "来到", "了", "网易", "杭研", "大厦",
+        ]
+    finally:
+        tokenizer.close()
+
+    tokenizer = Tokenizer()
+    try:
+        tokenizer.load_plugin(
+            plugin_path,
+            json.dumps({"artifact": str(artifact_path), "max_unknown_len": 6}),
+        )
+        assert [token.text for token in tokenizer.tokenize("他来到了网易杭研大厦")][0] == "他来到了网易"
     finally:
         tokenizer.close()
 
