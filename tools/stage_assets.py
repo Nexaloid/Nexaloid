@@ -108,7 +108,8 @@ def ensure_plugin_libs(
     out_dir.mkdir(parents=True, exist_ok=True)
     for stem, source in PLUGIN_SOURCES.items():
         name = plugin_filename(stem, target_platform)
-        if zig_target is None and any((ROOT / "core/zig-out").rglob(name)):
+        output = out_dir / name
+        if zig_target is None and output.is_file() and output.stat().st_mtime >= source.stat().st_mtime:
             continue
         command = [
             "zig",
