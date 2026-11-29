@@ -513,6 +513,25 @@ def check_plugin_integration() -> None:
     assert plugin_integration_main() == 0
 
 
+def check_normalization_offsets() -> None:
+    from nexaloid import NormalizationError, normalize_with_offsets
+
+    mapped = normalize_with_offsets("ＡＢＣ①", "NFKC")
+    assert mapped.text == "ABC1"
+    assert mapped.original_slice(0, 4) == "ＡＢＣ①"
+    assert mapped.map_char_span(1, 2) == (1, 2)
+    assert normalize_with_offsets("e\u0301", "NFC").text == "é"
+    folded = normalize_with_offsets("ß", "NFKC", casefold=True)
+    assert folded.text == "ss" and folded.map_char_span(0, 2) == (0, 1)
+    assert normalize_with_offsets("👩‍💻", "NFKC").map_byte_span(0, 11) == (0, 11)
+    try:
+        normalize_with_offsets("x", "INVALID")
+    except NormalizationError:
+        pass
+    else:
+        raise AssertionError("invalid normalization form accepted")
+
+
 def check_emoji_offsets() -> None:
     tokenizer = Tokenizer()
     try:
@@ -574,6 +593,7 @@ def main() -> int:
         check_invalid_mode,
         check_nxdict_userdict,
         check_nxdict_builder_rejects_invalid_rows,
+        check_normalization_offsets,
         check_emoji_offsets,
         check_pos_tags,
         check_del_word_falls_back,
