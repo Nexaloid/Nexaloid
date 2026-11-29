@@ -196,6 +196,13 @@ export fn nx_tokenize(
     return tokenizeSegmented(ptr, bytes, checked_mode, cb, user_data);
 }
 
+fn pluginsThreadSafe(engine: *const NxEngine) bool {
+    for (engine.plugins.items) |plugin| {
+        if (!plugin.thread_safe) return false;
+    }
+    return true;
+}
+
 export fn nx_tokenize_batch(
     engine: ?*NxEngine,
     texts: ?[*]const ?[*]const u8,
@@ -226,8 +233,12 @@ export fn nx_tokenize_batch(
     }
     for (results) |*result| result.* = .{};
 
-    // ponytail: plugin batch calls are serialized until plugin thread-safety is part of the ABI.
-    const workers = if (ptr.plugins.items.len == 0) workerCount(thread_count, text_count) else 1;
+    // Batch workers may only run in parallel when every loaded plugin declared
+    // itself thread-safe in its config ("thread_safe": true).
+    const workers = if (ptr.plugins.items.len == 0 or pluginsThreadSafe(ptr))
+        workerCount(thread_count, text_count)
+    else
+        1;
     if (workers == 1) {
         batchWorker(ptr, text_ptrs, lens, results, 0, text_count, checked_mode);
     } else {
