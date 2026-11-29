@@ -64,6 +64,9 @@ pub const LoadedPlugin = struct {
     instance: ?*NxPlugin,
     free_fn: NxPluginFreeFn,
     provide_candidates_fn: NxPluginProvideCandidatesFn,
+    /// Declared by the plugin config (`"thread_safe": true`). The core only
+    /// parallelizes batch tokenization when every loaded plugin opts in.
+    thread_safe: bool = false,
 
     pub fn close(self: *LoadedPlugin) void {
         self.free_fn(self.instance);
@@ -129,6 +132,20 @@ pub fn load(allocator: std.mem.Allocator, path: [*:0]const u8, config_json: ?[*:
         .instance = instance,
         .free_fn = free_fn,
         .provide_candidates_fn = provide_fn,
+        .thread_safe = configDeclaresThreadSafe(allocator, config_json),
+    };
+}
+
+fn configDeclaresThreadSafe(allocator: std.mem.Allocator, config_json: ?[*:0]const u8) bool {
+    const config_z = config_json orelse return false;
+    const config = std.mem.span(config_z);
+    if (config.len == 0 or config[0] != '{') return false;
+    var parsed = std.json.parseFromSlice(std.json.Value, allocator, config, .{}) catch return false;
+    defer parsed.deinit();
+    const value = parsed.value.object.get("thread_safe") orelse return false;
+    return switch (value) {
+        .bool => |flag| flag,
+        else => false,
     };
 }
 
@@ -208,4 +225,25 @@ fn maxCandidateCount(char_len: usize) usize {
     const max = std.math.maxInt(usize);
     if (char_len > (max - max_plugin_candidates_base) / max_plugin_candidates_per_char) return max;
     return char_len * max_plugin_candidates_per_char + max_plugin_candidates_base;
+}
+
+test "plugin thread-safe flag comes from the config JSON" {
+    const allocator = std.testing.allocator;
+    const enabled = try allocator.dupeZ(u8, "{\"artifact\":\"x.nxhmm\",\"thread_safe\":true}");
+    defer allocator.free(enabled);
+    try std.testing.expect(configDeclaresThreadSafe(allocator, enabled.ptr));
+
+    const disabled = try allocator.dupeZ(u8, "{\"artifact\":\"x.nxhmm\"}");
+    defer allocator.free(disabled);
+    try std.testing.expect(!configDeclaresThreadSafe(allocator, disabled.ptr));
+
+    const wrong_type = try allocator.dupeZ(u8, "{\"thread_safe\":1}");
+    defer allocator.free(wrong_type);
+    try std.testing.expect(!configDeclaresThreadSafe(allocator, wrong_type.ptr));
+
+    const plain_path = try allocator.dupeZ(u8, "x.nxhmm");
+    defer allocator.free(plain_path);
+    try std.testing.expect(!configDeclaresThreadSafe(allocator, plain_path.ptr));
+
+    try std.testing.expect(!configDeclaresThreadSafe(allocator, null));
 }
