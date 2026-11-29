@@ -355,8 +355,15 @@ jobs:
           version: 0.16.0
       - name: Install QEMU runtime
         run: |
-          sudo apt-get update
-          sudo apt-get install -y ${{ matrix.target.packages }}
+          for attempt in 1 2 3; do
+            sudo apt-get update -o Acquire::Retries=3 || true
+            if sudo apt-get install -y ${{ matrix.target.packages }}; then
+              exit 0
+            fi
+            echo "QEMU runtime install attempt ${attempt} failed; retrying" >&2
+            sleep 10
+          done
+          exit 1
       - name: Cross-build native library
         run: zig build -Doptimize=ReleaseFast -Dtarget=${{ matrix.target.zig_target }}
         working-directory: core
