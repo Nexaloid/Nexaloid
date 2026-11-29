@@ -15,16 +15,20 @@ fn executable_file(relative: impl AsRef<Path>) -> PathBuf {
     if direct.is_file() {
         return direct;
     }
-    let cargo_subdir = parent
-        .file_name()
-        .and_then(|name| name.to_str())
-        .is_some_and(|name| matches!(name, "deps" | "examples" | "benches"));
-    if cargo_subdir {
-        if let Some(profile) = parent.parent() {
-            let staged = profile.join(relative);
+    // Cargo places test binaries in `deps/`, `examples/`, `benches/`, and (since
+    // cargo 1.100) `build/<pkg>/<hash>/out/`, while runtime assets are staged in
+    // the profile directory next to normal binaries. Walk up to the nearest
+    // `debug`/`release` directory and look there; this never leaves the target
+    // tree's vicinity and keeps the shipped layout (`current_exe().parent()`)
+    // as the primary contract.
+    for ancestor in parent.ancestors().skip(1) {
+        let name = ancestor.file_name().and_then(|name| name.to_str());
+        if matches!(name, Some("debug") | Some("release")) {
+            let staged = ancestor.join(relative);
             if staged.is_file() {
                 return staged;
             }
+            break;
         }
     }
     direct
