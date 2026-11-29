@@ -333,19 +333,19 @@ jobs:
         target:
           - platform: linux-arm64
             zig_target: aarch64-linux-gnu
-            qemu: qemu-aarch64-static
+            qemu: qemu-aarch64
             qemu_prefix: /usr/aarch64-linux-gnu
-            packages: qemu-user-static gcc-aarch64-linux-gnu
+            packages: qemu-user gcc-aarch64-linux-gnu
           - platform: linux-armv7
             zig_target: arm-linux-gnueabihf
-            qemu: qemu-arm-static
+            qemu: qemu-arm
             qemu_prefix: /usr/arm-linux-gnueabihf
-            packages: qemu-user-static gcc-arm-linux-gnueabihf
+            packages: qemu-user gcc-arm-linux-gnueabihf
           - platform: riscv64
             zig_target: riscv64-linux-gnu
-            qemu: qemu-riscv64-static
+            qemu: qemu-riscv64
             qemu_prefix: /usr/riscv64-linux-gnu
-            packages: qemu-user-static gcc-riscv64-linux-gnu
+            packages: qemu-user gcc-riscv64-linux-gnu
     steps:
       - name: Check out repository
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
@@ -355,15 +355,9 @@ jobs:
           version: 0.16.0
       - name: Install QEMU runtime
         run: |
-          for attempt in 1 2 3; do
-            sudo apt-get update -o Acquire::Retries=3 || true
-            if sudo apt-get install -y ${{ matrix.target.packages }}; then
-              exit 0
-            fi
-            echo "QEMU runtime install attempt ${attempt} failed; retrying" >&2
-            sleep 10
-          done
-          exit 1
+          # ubuntu-latest is 26.04+, which no longer ships qemu-user-static.
+          sudo apt-get update -o Acquire::Retries=3
+          sudo apt-get install -y ${{ matrix.target.packages }}
       - name: Cross-build native library
         run: zig build -Doptimize=ReleaseFast -Dtarget=${{ matrix.target.zig_target }}
         working-directory: core
