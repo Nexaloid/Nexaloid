@@ -28,10 +28,44 @@ pub const Lattice = struct {
     pub fn addEdge(self: *Lattice, edge: types.NxEdge) !void {
         std.debug.assert(edge.start_char < edge.end_char);
         std.debug.assert(edge.end_char <= self.char_len);
-        if (edge.source == .plugin and self.pluginOverlapsUserWord(edge)) return;
         try self.ensureBuckets();
+        if (edge.source == .plugin) {
+            // A plugin may not replace an explicit dictionary word with the same
+            // span: the text is identical, only provenance and score would change.
+            if (self.dictionaryHasSameSpan(edge.start_char, edge.end_char)) return;
+            // A plugin may not cut through or sit inside a multi-character base
+            // word. Longer plugin spans that fully contain base words are still
+            // allowed (entities frequently include known sub-words).
+            if (self.pluginSplitsBaseWord(edge)) return;
+            if (self.pluginOverlapsUserWord(edge)) return;
+        }
         try self.edges.append(self.allocator, edge);
         try self.buckets[edge.start_char].append(self.allocator, edge);
+    }
+
+    fn dictionaryHasSameSpan(self: *const Lattice, start_char: u32, end_char: u32) bool {
+        if (start_char >= self.buckets.len) return false;
+        for (self.buckets[start_char].items) |edge| {
+            if (edge.end_char != end_char) continue;
+            // User-dict spans keep the documented "same span is allowed" rule so a
+            // plugin can still annotate an explicit domain word; base-dict words
+            // always keep their provenance.
+            if (edge.source == .base_dict) return true;
+        }
+        return false;
+    }
+
+    fn pluginSplitsBaseWord(self: *const Lattice, plugin_edge: types.NxEdge) bool {
+        for (self.edges.items) |base_edge| {
+            if (base_edge.source != .base_dict) continue;
+            if (base_edge.end_char - base_edge.start_char < 2) continue;
+            const overlaps = plugin_edge.start_char < base_edge.end_char and base_edge.start_char < plugin_edge.end_char;
+            if (!overlaps) continue;
+            // Plugin fully contains the base word: allowed (entity superspans).
+            if (plugin_edge.start_char <= base_edge.start_char and base_edge.end_char <= plugin_edge.end_char) continue;
+            return true;
+        }
+        return false;
     }
 
     fn pluginOverlapsUserWord(self: *const Lattice, plugin_edge: types.NxEdge) bool {
@@ -305,4 +339,103 @@ test "user tombstone does not suppress base edge with same span" {
 
     try std.testing.expectEqual(@as(usize, 1), lattice.edgeCount());
     try std.testing.expectEqual(types.NxSource.base_dict, lattice.edges.items[0].source);
+}
+
+test "base dictionary wins over a plugin edge with the same span" {
+    var lattice = Lattice.init(std.testing.allocator, 4);
+    defer lattice.deinit();
+
+    try lattice.addEdge(.{
+        .start_char = 0,
+        .end_char = 2,
+        .start_byte = 0,
+        .end_byte = 6,
+        .word_id = 7,
+        .score = -13.5,
+        .pos_id = 0,
+        .source = .base_dict,
+    });
+    try lattice.addEdge(.{
+        .start_char = 0,
+        .end_char = 2,
+        .start_byte = 0,
+        .end_byte = 6,
+        .word_id = 0,
+        .score = 100.0,
+        .pos_id = 0,
+        .source = .plugin,
+    });
+    // A plugin candidate that fully contains the base word is still accepted.
+    try lattice.addEdge(.{
+        .start_char = 0,
+        .end_char = 4,
+        .start_byte = 0,
+        .end_byte = 12,
+        .word_id = 0,
+        .score = 350.0,
+        .pos_id = 0,
+        .source = .plugin,
+    });
+
+    try std.testing.expectEqual(@as(usize, 2), lattice.edgeCount());
+    try std.testing.expectEqual(types.NxSource.base_dict, lattice.edges.items[0].source);
+    try std.testing.expectEqual(@as(u32, 7), lattice.edges.items[0].word_id);
+    try std.testing.expectEqual(types.NxSource.plugin, lattice.edges.items[1].source);
+    try std.testing.expectEqual(@as(u32, 4), lattice.edges.items[1].end_char);
+}
+
+test "plugin edge may not split or sit inside a base word" {
+    var lattice = Lattice.init(std.testing.allocator, 6);
+    defer lattice.deinit();
+
+    // Base word 0..3.
+    try lattice.addEdge(.{
+        .start_char = 0,
+        .end_char = 3,
+        .start_byte = 0,
+        .end_byte = 9,
+        .word_id = 9,
+        .score = -16.8,
+        .pos_id = 0,
+        .source = .base_dict,
+    });
+    // Inside the base word: rejected.
+    try lattice.addEdge(.{
+        .start_char = 1,
+        .end_char = 3,
+        .start_byte = 3,
+        .end_byte = 9,
+        .word_id = 0,
+        .score = 100.0,
+        .pos_id = 0,
+        .source = .plugin,
+    });
+    try std.testing.expectEqual(@as(usize, 1), lattice.edgeCount());
+
+    // Partial overlap: starts with the base word and ends inside it.
+    try lattice.addEdge(.{
+        .start_char = 0,
+        .end_char = 2,
+        .start_byte = 0,
+        .end_byte = 6,
+        .word_id = 0,
+        .score = 100.0,
+        .pos_id = 0,
+        .source = .plugin,
+    });
+    try std.testing.expectEqual(@as(usize, 1), lattice.edgeCount());
+
+    // A plugin span that fully contains the base word is allowed (entity superspan).
+    try lattice.addEdge(.{
+        .start_char = 0,
+        .end_char = 5,
+        .start_byte = 0,
+        .end_byte = 15,
+        .word_id = 0,
+        .score = 300.0,
+        .pos_id = 0,
+        .source = .plugin,
+    });
+    try std.testing.expectEqual(@as(usize, 2), lattice.edgeCount());
+    try std.testing.expectEqual(@as(u32, 5), lattice.edges.items[1].end_char);
 }
