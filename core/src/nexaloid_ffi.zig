@@ -41,6 +41,7 @@ const NxMode = enum(c_int) {
 const NxConfig = extern struct {
     dict_path: ?[*:0]const u8,
     user_dict_path: ?[*:0]const u8,
+    domain_dict_path: ?[*:0]const u8,
     enable_hmm: u32,
     enable_normalization: u32,
     enable_plugins: u32,
@@ -117,6 +118,7 @@ fn createEngine(engine_allocator: std.mem.Allocator, config: ?*const NxConfig) !
         engine.tokenizer.preserve_whitespace = cfg.preserve_whitespace != 0;
         if (cfg.dict_path) |path| try loadDictFile(engine, path, .base);
         if (cfg.user_dict_path) |path| try loadDictFile(engine, path, .user);
+        if (cfg.domain_dict_path) |path| try loadDictFile(engine, path, .domain);
     }
     return engine;
 }
@@ -474,7 +476,7 @@ fn isSegmentBoundary(cp: u32) bool {
     };
 }
 
-const DictTarget = enum { base, user };
+const DictTarget = enum { base, user, domain };
 
 fn loadDictFile(engine: *NxEngine, path: [*:0]const u8, target: DictTarget) !void {
     if (target == .base and builtin.os.tag == .windows and engine.tokenizer.isDictEmpty()) {
@@ -565,7 +567,9 @@ fn loadTextDictFile(engine: *NxEngine, path: [*:0]const u8, target: DictTarget) 
 
 fn loadTextDict(engine: *NxEngine, data: []const u8, target: DictTarget) !void {
     var staged_user: ?trie_mod.TempTrie = if (target == .user) try engine.tokenizer.cloneUserTrie() else null;
+    var staged_domain: ?trie_mod.TempTrie = if (target == .domain) try engine.tokenizer.cloneDomainTrie() else null;
     defer if (staged_user) |*trie| trie.deinit();
+    defer if (staged_domain) |*trie| trie.deinit();
     var next_id = engine.next_word_id;
 
     var lines = std.mem.splitScalar(u8, data, '\n');
@@ -586,12 +590,15 @@ fn loadTextDict(engine: *NxEngine, data: []const u8, target: DictTarget) !void {
         const word_id = try nextWordId(&next_id);
         if (target == .base) {
             try engine.tokenizer.addBaseWord(word, word_id, score, pos_id);
-        } else {
+        } else if (target == .user) {
             try staged_user.?.insert(word, word_id, score, pos_id);
+        } else {
+            try staged_domain.?.insert(word, word_id, score, pos_id);
         }
     }
 
     if (staged_user) |*trie| engine.tokenizer.swapUserTrie(trie);
+    if (staged_domain) |*trie| engine.tokenizer.swapDomainTrie(trie);
     engine.next_word_id = next_id;
 }
 
@@ -610,12 +617,12 @@ fn loadBinaryDict(engine: *NxEngine, data: []const u8, target: DictTarget) !void
         return;
     }
 
-    var staged_user = try engine.tokenizer.cloneUserTrie();
-    defer staged_user.deinit();
+    var staged = if (target == .domain) try engine.tokenizer.cloneDomainTrie() else try engine.tokenizer.cloneUserTrie();
+    defer staged.deinit();
     var next_id = engine.next_word_id;
-    var apply_ctx = BinaryEntryApplyContext{ .trie = &staged_user, .next_id = &next_id };
+    var apply_ctx = BinaryEntryApplyContext{ .trie = &staged, .next_id = &next_id };
     _ = try walkBinaryEntries(data, layout.entries_offset, layout.entry_count, &apply_ctx, applyBinaryEntry);
-    engine.tokenizer.swapUserTrie(&staged_user);
+    if (target == .domain) engine.tokenizer.swapDomainTrie(&staged) else engine.tokenizer.swapUserTrie(&staged);
     engine.next_word_id = next_id;
 }
 

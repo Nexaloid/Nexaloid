@@ -151,6 +151,12 @@ def check_domain_dict_path_guard() -> None:
             finance.write_text("金融词\t10\n", encoding="utf-8")
             os.environ["NEXALOID_DOMAIN_DICT_DIR"] = str(root)
             assert _resolve_domain_dict_path("finance") == finance.resolve()
+            tokenizer = Tokenizer(domain="finance")
+            try:
+                tagged = tokenizer.tokenize("金融词")
+                assert len(tagged) == 1 and tagged[0].source == "domain_dict", tagged
+            finally:
+                tokenizer.close()
             for value in ("../outside", "nested/name", "x" * 65, ""):
                 expect_error(lambda value=value: _resolve_domain_dict_path(value), "domain")
     finally:

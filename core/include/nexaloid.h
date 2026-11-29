@@ -64,6 +64,8 @@ typedef struct {
     const char *dict_path;
     /* User dictionary path, loaded as an overlay into the native trie. */
     const char *user_dict_path;
+    /* Optional domain dictionary path; entries are emitted as NX_SOURCE_DOMAIN_DICT. */
+    const char *domain_dict_path;
     /* Reserved switch; HMM is not implemented yet. */
     uint32_t enable_hmm;
     /* Reserved switch for future core normalization. */
