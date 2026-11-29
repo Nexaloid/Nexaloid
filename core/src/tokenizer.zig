@@ -12,6 +12,7 @@ pub const Tokenizer = struct {
     allocator: std.mem.Allocator,
     trie: trie_mod.TempTrie,
     user_trie: trie_mod.TempTrie,
+    domain_trie: trie_mod.TempTrie,
     rule_config: rule_matcher.RuleConfig = .{},
     custom_rules: rule_matcher.CustomRules,
     preserve_whitespace: bool = false,
@@ -23,12 +24,14 @@ pub const Tokenizer = struct {
             .allocator = allocator,
             .trie = trie,
             .user_trie = try trie_mod.TempTrie.init(allocator),
+            .domain_trie = try trie_mod.TempTrie.init(allocator),
             .custom_rules = rule_matcher.CustomRules.init(allocator),
         };
     }
 
     pub fn deinit(self: *Tokenizer) void {
         self.custom_rules.deinit();
+        self.domain_trie.deinit();
         self.user_trie.deinit();
         self.trie.deinit();
     }
@@ -41,12 +44,24 @@ pub const Tokenizer = struct {
         try self.user_trie.insert(word, word_id, score, pos_id);
     }
 
+    pub fn addDomainWord(self: *Tokenizer, word: []const u8, word_id: u32, score: f32, pos_id: u16) !void {
+        try self.domain_trie.insert(word, word_id, score, pos_id);
+    }
+
     pub fn cloneUserTrie(self: *const Tokenizer) !trie_mod.TempTrie {
         return self.user_trie.cloneDynamic();
     }
 
+    pub fn cloneDomainTrie(self: *const Tokenizer) !trie_mod.TempTrie {
+        return self.domain_trie.cloneDynamic();
+    }
+
     pub fn swapUserTrie(self: *Tokenizer, replacement: *trie_mod.TempTrie) void {
         std.mem.swap(trie_mod.TempTrie, &self.user_trie, replacement);
+    }
+
+    pub fn swapDomainTrie(self: *Tokenizer, replacement: *trie_mod.TempTrie) void {
+        std.mem.swap(trie_mod.TempTrie, &self.domain_trie, replacement);
     }
 
     pub fn loadRulesJson(self: *Tokenizer, json: []const u8) !void {
@@ -95,7 +110,7 @@ pub const Tokenizer = struct {
         }.emit);
 
         // Matcher output, rule terms, plugin candidates, and unknown fallback become one lattice.
-        var lattice = try lattice_mod.buildCandidates(self.allocator, scan_ctx.chars.items, &self.trie, &self.user_trie, &self.rule_config, &self.custom_rules);
+        var lattice = try lattice_mod.buildCandidates(self.allocator, scan_ctx.chars.items, &self.trie, &self.user_trie, &self.domain_trie, &self.rule_config, &self.custom_rules);
         defer lattice.deinit();
         try addCandidates(candidate_ctx, self.allocator, text, scan_ctx.chars.items, &lattice);
         try lattice_mod.addUnknownFallback(&lattice, scan_ctx.chars.items);

@@ -50,7 +50,7 @@ pub const Lattice = struct {
             // User-dict spans keep the documented "same span is allowed" rule so a
             // plugin can still annotate an explicit domain word; base-dict words
             // always keep their provenance.
-            if (edge.source == .base_dict) return true;
+            if (edge.source == .base_dict or edge.source == .domain_dict) return true;
         }
         return false;
     }
@@ -102,7 +102,9 @@ pub fn buildFromMatcher(
     user_trie: *const trie_mod.TempTrie,
 ) !Lattice {
     const rule_config = rule_matcher.RuleConfig{};
-    var lattice = try buildCandidates(allocator, chars, trie, user_trie, &rule_config, null);
+    var empty_domain = try trie_mod.TempTrie.init(allocator);
+    defer empty_domain.deinit();
+    var lattice = try buildCandidates(allocator, chars, trie, user_trie, &empty_domain, &rule_config, null);
     errdefer lattice.deinit();
     try addUnknownFallback(&lattice, chars);
     return lattice;
@@ -113,6 +115,7 @@ pub fn buildCandidates(
     chars: []const types.NxChar,
     trie: *const trie_mod.TempTrie,
     user_trie: *const trie_mod.TempTrie,
+    domain_trie: *const trie_mod.TempTrie,
     rule_config: *const rule_matcher.RuleConfig,
     custom_rules: ?*const rule_matcher.CustomRules,
 ) !Lattice {
@@ -139,6 +142,12 @@ pub fn buildCandidates(
                 return;
             }
             try ctx.lattice.addEdge(edge);
+        }
+    }.emit);
+
+    try matcher.matchAllSource(chars, domain_trie, .domain_dict, &lattice, struct {
+        fn emit(out: *Lattice, edge: types.NxEdge) !void {
+            try out.addEdge(edge);
         }
     }.emit);
 
@@ -383,7 +392,9 @@ test "user tombstone does not suppress base edge with same span" {
     }.emit);
 
     const rule_config = rule_matcher.RuleConfig{};
-    var lattice = try buildCandidates(std.testing.allocator, char_ctx.chars[0..char_ctx.count], &trie, &user_trie, &rule_config, null);
+    var empty_domain = try trie_mod.TempTrie.init(std.testing.allocator);
+    defer empty_domain.deinit();
+    var lattice = try buildCandidates(std.testing.allocator, char_ctx.chars[0..char_ctx.count], &trie, &user_trie, &empty_domain, &rule_config, null);
     defer lattice.deinit();
 
     try std.testing.expectEqual(@as(usize, 1), lattice.edgeCount());

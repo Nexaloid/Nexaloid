@@ -26,6 +26,7 @@ class _NxConfig(ctypes.Structure):
     _fields_ = [
         ("dict_path", ctypes.c_char_p),
         ("user_dict_path", ctypes.c_char_p),
+        ("domain_dict_path", ctypes.c_char_p),
         ("enable_hmm", ctypes.c_uint32),
         ("enable_normalization", ctypes.c_uint32),
         ("enable_plugins", ctypes.c_uint32),
@@ -428,7 +429,8 @@ class Tokenizer:
         resolved_dict = _resolve_dict_path(dict_path)
         resolved_domain_dict = _resolve_domain_dict_path(domain)
         self._dict_path = resolved_dict if resolved_dict.exists() else None
-        self._user_dict_path = resolved_domain_dict
+        self._user_dict_path = None
+        self._domain_dict_path = resolved_domain_dict
         self._rule_config = _normalize_rule_config(rule_config)
         self._rules_json = _custom_rules_json(rule_config)
         self._preserve_whitespace = bool(preserve_whitespace)
@@ -445,10 +447,13 @@ class Tokenizer:
         config = _NxConfig()
         resolved_dict = self._dict_path
         resolved_user_dict = self._user_dict_path
+        resolved_domain_dict = self._domain_dict_path
         if resolved_dict is not None and resolved_dict.exists():
             config.dict_path = str(resolved_dict).encode("utf-8")
         if resolved_user_dict is not None:
             config.user_dict_path = str(resolved_user_dict).encode("utf-8")
+        if resolved_domain_dict is not None:
+            config.domain_dict_path = str(resolved_domain_dict).encode("utf-8")
         config.preserve_whitespace = 1 if self._preserve_whitespace else 0
         self._check(_LIB.nx_engine_new(ctypes.byref(config), ctypes.byref(engine)))
         try:
