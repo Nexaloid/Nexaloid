@@ -507,6 +507,18 @@ def check_plugin_integration() -> None:
     assert plugin_integration_main() == 0
 
 
+def check_emoji_offsets() -> None:
+    tokenizer = Tokenizer()
+    try:
+        for text, chars, byte_len in [("👩‍💻", 3, 11), ("👍🏽", 2, 8), ("❤️", 2, 6), ("1️⃣", 3, 7)]:
+            tokens = tokenizer.tokenize(text)
+            assert len(tokens) == 1, (text, tokens)
+            token = tokens[0]
+            assert (token.text, token.start_char, token.end_char, token.start_byte, token.end_byte) == (text, 0, chars, 0, byte_len)
+    finally:
+        tokenizer.close()
+
+
 def check_pos_tags() -> None:
     tokenizer = Tokenizer()
     try:
@@ -556,6 +568,7 @@ def main() -> int:
         check_invalid_mode,
         check_nxdict_userdict,
         check_nxdict_builder_rejects_invalid_rows,
+        check_emoji_offsets,
         check_pos_tags,
         check_del_word_falls_back,
         check_del_word_base_falls_back,

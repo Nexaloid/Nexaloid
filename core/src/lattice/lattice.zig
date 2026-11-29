@@ -166,18 +166,67 @@ fn isTombstone(edge: types.NxEdge) bool {
 
 pub fn addUnknownFallback(lattice: *Lattice, chars: []const types.NxChar) !void {
     // Every char must have a path so Viterbi can always produce a complete token stream.
-    for (chars) |ch| {
+    // Group Unicode variation selectors, emoji modifiers, ZWJ chains, and keycap
+    // sequences into one fallback span so offsets remain exact without changing
+    // dictionary matching semantics.
+    var i: usize = 0;
+    while (i < chars.len) {
+        const start = i;
+        i += 1;
+        var joined = false;
+        while (i < chars.len) {
+            const cp = chars[i].codepoint;
+            if (isEmojiContinuation(cp)) {
+                joined = cp == 0x200D;
+                i += 1;
+                continue;
+            }
+            if (joined and cp >= 0x1F300 and cp <= 0x1FAFF) {
+                joined = false;
+                i += 1;
+                continue;
+            }
+            break;
+        }
+        const first = chars[start];
+        const last = chars[i - 1];
         try lattice.addEdge(.{
-            .start_char = ch.char_index,
-            .end_char = ch.char_index + 1,
-            .start_byte = ch.start_byte,
-            .end_byte = ch.end_byte,
+            .start_char = first.char_index,
+            .end_char = last.char_index + 1,
+            .start_byte = first.start_byte,
+            .end_byte = last.end_byte,
             .word_id = 0,
-            .score = -10.0,
+            .score = -10.0 * @as(f32, @floatFromInt(i - start)),
             .pos_id = 0,
             .source = .unknown,
         });
     }
+}
+
+fn isEmojiContinuation(cp: u32) bool {
+    return cp == 0x200D or cp == 0xFE0E or cp == 0xFE0F or
+        (cp >= 0x1F3FB and cp <= 0x1F3FF) or
+        (cp >= 0x20E3 and cp <= 0x20E3);
+}
+
+test "unknown fallback groups emoji continuation sequences" {
+    const scanner = @import("../scanner/utf8.zig");
+    var chars: [4]types.NxChar = undefined;
+    const Ctx = struct { out: *[4]types.NxChar, n: usize = 0 };
+    var ctx = Ctx{ .out = &chars };
+    try scanner.scan("👩‍💻", &ctx, struct {
+        fn emit(state: *Ctx, ch: types.NxChar) !void {
+            state.out[state.n] = ch;
+            state.n += 1;
+        }
+    }.emit);
+    var lattice = Lattice.init(std.testing.allocator, @intCast(ctx.n));
+    defer lattice.deinit();
+    try addUnknownFallback(&lattice, chars[0..ctx.n]);
+    try std.testing.expectEqual(@as(usize, 1), lattice.edgeCount());
+    try std.testing.expectEqual(@as(u32, 0), lattice.edges.items[0].start_char);
+    try std.testing.expectEqual(@as(u32, 3), lattice.edges.items[0].end_char);
+    try std.testing.expectEqual(@as(u32, 11), lattice.edges.items[0].end_byte);
 }
 
 test "lattice stores and filters edges by start char" {
