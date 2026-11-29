@@ -513,6 +513,11 @@ def check_plugin_integration() -> None:
     assert plugin_integration_main() == 0
 
 
+def check_real_text_regression() -> None:
+    from real_text_regression import main as real_text_main
+    assert real_text_main() == 0
+
+
 def check_normalization_offsets() -> None:
     from nexaloid import NormalizationError, normalize_with_offsets
 
@@ -593,6 +598,7 @@ def main() -> int:
         check_invalid_mode,
         check_nxdict_userdict,
         check_nxdict_builder_rejects_invalid_rows,
+        check_real_text_regression,
         check_normalization_offsets,
         check_emoji_offsets,
         check_pos_tags,
