@@ -331,7 +331,15 @@ All bindings call the same core engine. With the same input and dictionary, toke
 | Entity Recognizer | 7 | Entity recognition | Reserved |
 | Normalizer | 8 | Text normalization | Reserved |
 
-Plugins are loaded through `nx_load_plugin`. ABI v2 gives CandidateProviders the scanner's codepoints, offsets, character classes, and flags, avoiding a second UTF-8 scan; the core loader remains compatible with ABI v1 providers. Plugins write candidates into the lattice using character offsets, and the core maps those offsets back to byte offsets before Viterbi decoding. A plugin edge that overlaps a loaded user-dictionary span is rejected unless both edges have the same span, so plugins cannot remove an explicit user word from the main path.
+Plugins are loaded through `nx_load_plugin`. ABI v2 gives CandidateProviders the scanner's codepoints, offsets, character classes, and flags, avoiding a second UTF-8 scan; the core loader remains compatible with ABI v1 providers. Plugins write candidates into the lattice using character offsets, and the core maps those offsets back to byte offsets before Viterbi decoding. A plugin candidate cannot replace a base-dictionary word with the same span, may not cut through or sit inside a multi-character base word, and may not overlap a loaded user-dictionary span unless both edges have the same span; longer spans that fully contain base words (entity superspans) are still accepted.
+
+Batch tokenization stays serialized when any loaded plugin is present unless **every** plugin is declared thread-safe in its config:
+
+```json
+{"artifact":"data/hmm/bmes_hmm_wordhub_lattice.nxhmm","thread_safe":true}
+```
+
+Only declare the flag for a plugin whose instance state is safe for concurrent `nx_plugin_provide_candidates` calls (read-only model data plus per-call allocations). Bindings that deliver each token through a Python/JS/Go callback may still be limited by callback overhead even when the core runs multiple workers.
 
 ### HMM Plugin
 
@@ -369,6 +377,15 @@ HMM plugin configuration example, accepting either an artifact path or JSON:
 ```
 
 `hmm_score` is an empirical weight used directly as the candidate edge score during Viterbi decoding. It is added with rule scores and dictionary log-probabilities, and controls the merge strength for unknown words. The default value, -14.0, is audited with manually selected risk cases, WordHub cases, and structured-token probes (`tools/hmm_score_audit.py`) to balance recall and segmentation precision.
+
+Two more knobs control candidate hygiene:
+
+| Key | Default | Behavior |
+|---|---|---|
+| `lexicon_score` | `-5.0` | Score for lexicon-backed candidates. Above the unknown fallback (-10/char) but below ordinary dictionary words, so a hint cannot split or outrank a longer base-dictionary entry. |
+| `max_unknown_len` | artifact `max_unknown_len` (currently `2`) | Longest HMM-only token (in characters). Longer decodes are dropped, which prevents over-merges such as `他来到了网易` while keeping 2–4 character lexicon words intact. |
+
+A plugin candidate never replaces a base-dictionary edge with the same span: the dictionary keeps its text, source, and score. Known dictionary words therefore stay `base_dict` when the HMM plugin is loaded; only genuinely new spans come out as `plugin`. The plugin-level baseline is WordHub token F1 `0.9592` with `360/400` exact cases (`0.9498`/`350` before the hygiene rules).
 
 ### Entity BMES Plugin
 
