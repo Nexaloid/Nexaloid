@@ -60,6 +60,9 @@ const NxPluginCandidateCallback = *const fn (*const NxPluginCandidate, ?*anyopaq
 const NxPluginInitFn = *const fn (?[*:0]const u8, *?*NxPlugin) callconv(.c) c_int;
 const NxPluginFreeFn = *const fn (?*NxPlugin) callconv(.c) void;
 const NxPluginGetInfoFn = *const fn (?*NxPlugin, *NxPluginInfo) callconv(.c) c_int;
+/// Optional symbol: providers that expose their tunable keys make the config
+/// discoverable instead of documented only in a README.
+const NxPluginDefaultConfigFn = *const fn (*?[*:0]const u8) callconv(.c) c_int;
 const NxPluginProvideCandidatesFn = *const fn (?*NxPlugin, *const NxPluginInput, NxPluginCandidateCallback, ?*anyopaque) callconv(.c) c_int;
 
 const NxPluginEdge = extern struct {
@@ -84,6 +87,12 @@ pub const LoadedPlugin = struct {
     score_edges_fn: ?NxPluginScoreEdgesFn = null,
     filter_tokens_fn: ?NxPluginFilterTokensFn = null,
     expand_tokens_fn: ?NxPluginExpandTokensFn = null,
+    /// Metadata reported by the plugin. The strings are owned by the plugin and stay
+    /// valid until it is freed.
+    info: NxPluginInfo = .{ .abi_version = 0, .name = null, .version = null, .kind = 0 },
+    /// Static defaults for the provider's config keys, when it declares them. Exposed to
+    /// callers so a generic tool can learn the tunables instead of guessing.
+    default_config_json: ?[*:0]const u8 = null,
     /// Declared by the plugin config (`"thread_safe": true`). The core only
     /// parallelizes batch tokenization when every loaded plugin opts in.
     thread_safe: bool = false,
@@ -299,8 +308,15 @@ pub fn load(allocator: std.mem.Allocator, path: [*:0]const u8, config_json: ?[*:
         .instance = instance,
         .free_fn = free_fn,
         .kind = info.kind,
+        .info = info,
         .thread_safe = configDeclaresThreadSafe(allocator, config_json),
     };
+    // Optional: a provider that declares its tunables makes them discoverable, so generic
+    // tooling does not have to hardcode per-plugin config keys.
+    if (lib.lookup(NxPluginDefaultConfigFn, "nx_plugin_default_config_json")) |default_fn| {
+        var declared: ?[*:0]const u8 = null;
+        if (default_fn(&declared) == 0) plugin.default_config_json = declared;
+    }
     switch (info.kind) {
         candidate_provider_kind => {
             plugin.provide_candidates_fn = lib.lookup(NxPluginProvideCandidatesFn, "nx_plugin_provide_candidates") orelse return error.PluginSymbolMissing;

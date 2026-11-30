@@ -398,6 +398,44 @@ Two more knobs control candidate hygiene:
 
 A plugin candidate never replaces a base-dictionary edge with the same span: the dictionary keeps its text, source, and score. Known dictionary words therefore stay `base_dict` when the HMM plugin is loaded; only genuinely new spans come out as `plugin`. The plugin-level baseline is WordHub token F1 `0.9592` with `360/400` exact cases (`0.9498`/`350` before the hygiene rules).
 
+### Domain Bundles
+
+A domain release bundle publishes a dictionary, one or more entity artifacts, and (when built
+with `--plugin`) the provider binaries for each target platform. Loading it is one call:
+
+```c
+NxStatus status = nx_load_domain_bundle(engine, "releases/0.9.1", NULL);
+```
+
+```python
+tokenizer.load_domain_bundle("releases/0.9.1")
+```
+
+It reads `release.json`, checks `compat.core` against the running core, loads the domain
+dictionary with `NX_SOURCE_DOMAIN_DICT` provenance, and loads every declared provider with the
+config the bundle carries. `options_json` can disable steps: `{"verify": false}`,
+`{"plugins": false}`, `{"dict": false}`.
+
+This replaces the previous manual sequence — open the manifest, find the dictionary, work out
+which provider binary the bundle expects, know that provider's private config keys, assemble the
+JSON. `bindings/c/examples/domain_bundle.c` is the whole flow in C, and
+`tools/check_domain_bundle.py` / `tools/check_c_domain_example.py` compile and run it.
+
+### Plugin Introspection
+
+```c
+uint32_t count = 0;
+nx_plugin_count(engine, &count);
+NxPluginMetadata meta;
+nx_plugin_metadata_at(engine, 0, &meta);
+const char *defaults = NULL;
+nx_plugin_default_config_at(engine, 0, &defaults);
+```
+
+Providers may export `nx_plugin_default_config_json`; the core picks it up at load and exposes it
+alongside `name`/`version`/`abi_version`/`thread_safe`, so tooling can discover the tunables
+instead of hardcoding a per-plugin schema. `tools/describe_plugins.py` prints them.
+
 ### Entity BMES Plugin
 
 `tools/entity_bmes_plugin.zig` is a model-backed CandidateProvider for entity nouns. It memory-maps a `.nxbmes` artifact produced by the separate `NexaloidBMES` project and runs an O/B/M/E/S averaged-perceptron decoder with hashed character, character-class, and gazetteer features. It remains opt-in and can propose entities that are absent from the base dictionary.

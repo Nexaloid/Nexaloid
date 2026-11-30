@@ -14,6 +14,7 @@ from .tokenizer import (
     hmm_manifest_path,
     hmm_plugin_config,
     hmm_runtime_params,
+    runtime_version,
 )
 
 try:
@@ -43,5 +44,6 @@ __all__ = [
     "hmm_manifest_path",
     "hmm_plugin_config",
     "hmm_runtime_params",
+    "runtime_version",
     "__version__",
 ]

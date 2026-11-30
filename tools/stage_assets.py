@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import shutil
 import subprocess
 import sys
@@ -99,6 +100,17 @@ def plugin_libs(target_platform: str | None = None) -> list[Path]:
     return out
 
 
+def source_digest(source: Path) -> str:
+    """Content hash of a plugin source.
+
+    mtime is not a safe signal here: syncing the plugin source from NexaloidHMM/NexaloidBMES
+    with a copy that preserves timestamps leaves the source looking older than the packaged
+    binary, so a stale plugin silently ships. That actually happened while adding v3 support —
+    the packaged provider could not load the new artifact while every other gate stayed green.
+    """
+    return hashlib.sha256(source.read_bytes()).hexdigest()
+
+
 def ensure_plugin_libs(
     target_platform: str | None = None,
     zig_target: str | None = None,
@@ -109,7 +121,14 @@ def ensure_plugin_libs(
     for stem, source in PLUGIN_SOURCES.items():
         name = plugin_filename(stem, target_platform)
         output = out_dir / name
-        if zig_target is None and output.is_file() and output.stat().st_mtime >= source.stat().st_mtime:
+        marker = out_dir / f".{name}.source.sha256"
+        digest = source_digest(source)
+        if (
+            zig_target is None
+            and output.is_file()
+            and marker.is_file()
+            and marker.read_text(encoding="utf-8").strip() == digest
+        ):
             continue
         command = [
             "zig",
@@ -129,6 +148,7 @@ def ensure_plugin_libs(
         subprocess.run(command, cwd=ROOT, check=True)
         emitted = ROOT / (name if target_platform.startswith("windows-") else f"lib{name}")
         copy_file(emitted, out_dir / name)
+        marker.write_text(digest + "\n", encoding="utf-8")
     libs = plugin_libs(target_platform)
     if len(libs) != len(PLUGIN_SOURCES):
         raise FileNotFoundError("not all plugin libraries were built")

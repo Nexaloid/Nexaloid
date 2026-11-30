@@ -10,6 +10,7 @@ const c = if (builtin.os.tag == .windows) @cImport({
 });
 const tokenizer_mod = @import("tokenizer.zig");
 const rule_matcher = @import("matcher/rule_matcher.zig");
+const bundle_mod = @import("plugin/bundle.zig");
 const plugin_mod = @import("plugin/loader.zig");
 const scanner = @import("scanner/utf8.zig");
 const types = @import("types.zig");
@@ -63,6 +64,16 @@ const NxToken = extern struct {
 
 const NxTokenCallback = *const fn (*const NxToken, [*]const u8, usize, ?*anyopaque) callconv(.c) void;
 const NxBatchTokenCallback = *const fn (u32, *const NxToken, [*]const u8, usize, ?*anyopaque) callconv(.c) void;
+
+/// Loaded-provider metadata. `name`/`version` are owned by the plugin and remain valid
+/// until the engine is freed.
+const NxPluginMetadata = extern struct {
+    abi_version: u32,
+    name: ?[*:0]const u8,
+    version: ?[*:0]const u8,
+    kind: u32,
+    thread_safe: u32,
+};
 const max_segment_chars = 512;
 const max_batch_workers = 64;
 const max_rules_json_bytes = 1024 * 1024;
@@ -146,6 +157,219 @@ export fn nx_load_plugin(
         return statusFromError(err);
     };
     return .ok;
+}
+
+/// Report how many providers are loaded on this engine.
+export fn nx_plugin_count(
+    engine: ?*NxEngine,
+    out_count: ?*u32,
+) callconv(.c) NxStatus {
+    const ptr = engine orelse return .invalid_config;
+    const out = out_count orelse return .invalid_config;
+    out.* = @intCast(ptr.plugins.items.len);
+    return .ok;
+}
+
+/// Copy the metadata of one loaded provider (0-based, in load order).
+///
+/// `name`/`version` point at plugin-owned memory and stay valid until the engine is freed.
+export fn nx_plugin_metadata_at(
+    engine: ?*NxEngine,
+    index: u32,
+    out_metadata: ?*NxPluginMetadata,
+) callconv(.c) NxStatus {
+    const ptr = engine orelse return .invalid_config;
+    const out = out_metadata orelse return .invalid_config;
+    if (index >= ptr.plugins.items.len) return .invalid_config;
+    const info = ptr.plugins.items[index].info;
+    out.* = .{
+        .abi_version = info.abi_version,
+        .name = info.name,
+        .version = info.version,
+        .kind = info.kind,
+        .thread_safe = @intFromBool(ptr.plugins.items[index].thread_safe),
+    };
+    return .ok;
+}
+
+/// Return the provider's declared default config as JSON, or NULL when it declares none.
+///
+/// The string is owned by the plugin. Callers can merge their overrides onto these keys
+/// instead of hardcoding a per-plugin config schema.
+export fn nx_plugin_default_config_at(
+    engine: ?*NxEngine,
+    index: u32,
+    out_json: ?*?[*:0]const u8,
+) callconv(.c) NxStatus {
+    const ptr = engine orelse return .invalid_config;
+    const out = out_json orelse return .invalid_config;
+    if (index >= ptr.plugins.items.len) return .invalid_config;
+    out.* = ptr.plugins.items[index].default_config_json;
+    return .ok;
+}
+
+/// Load a whole domain release bundle in one call.
+///
+/// Reads `release_dir/release.json`, checks the declared core compatibility, loads the
+/// domain dictionary with `NX_SOURCE_DOMAIN_DICT` provenance, and loads every declared
+/// provider with the config the bundle carries (plus the resolved artifact path).
+///
+/// `options_json` is optional and accepts:
+///   {"verify": true|false}   verify declared SHA-256 values (default true)
+///   {"plugins": true|false}  load providers, false loads only the dictionary (default true)
+///   {"dict": true|false}     load the domain dictionary (default true)
+export fn nx_load_domain_bundle(
+    engine: ?*NxEngine,
+    release_dir: ?[*:0]const u8,
+    options_json: ?[*:0]const u8,
+) callconv(.c) NxStatus {
+    const ptr = engine orelse return .invalid_config;
+    const dir = release_dir orelse return .invalid_config;
+    loadDomainBundle(ptr, std.mem.span(dir), if (options_json) |json| std.mem.span(json) else null) catch |err|
+        return statusFromError(err);
+    return .ok;
+}
+
+const BundleOptions = struct {
+    verify: bool = true,
+    plugins: bool = true,
+    dict: bool = true,
+};
+
+fn parseBundleOptions(mem_allocator: std.mem.Allocator, options_json: ?[]const u8) BundleOptions {
+    var options = BundleOptions{};
+    const text = options_json orelse return options;
+    if (text.len == 0 or text[0] != '{') return options;
+    var parsed = std.json.parseFromSlice(std.json.Value, mem_allocator, text, .{}) catch return options;
+    defer parsed.deinit();
+    const object = switch (parsed.value) {
+        .object => |value| value,
+        else => return options,
+    };
+    if (object.get("verify")) |value| {
+        if (value == .bool) options.verify = value.bool;
+    }
+    if (object.get("plugins")) |value| {
+        if (value == .bool) options.plugins = value.bool;
+    }
+    if (object.get("dict")) |value| {
+        if (value == .bool) options.dict = value.bool;
+    }
+    return options;
+}
+
+fn loadDomainBundle(engine: *NxEngine, release_dir: []const u8, options_json: ?[]const u8) !void {
+    const mem_allocator = engine.allocator;
+    const options = parseBundleOptions(mem_allocator, options_json);
+
+    const manifest_path = try bundle_mod.joinPath(mem_allocator, release_dir, "release.json");
+    defer mem_allocator.free(manifest_path);
+    const manifest_path_z = try mem_allocator.dupeZ(u8, manifest_path);
+    defer mem_allocator.free(manifest_path_z);
+
+    const manifest_text = bundle_mod.readFile(mem_allocator, manifest_path_z.ptr) catch
+        return error.DomainBundleIo;
+    defer mem_allocator.free(manifest_text);
+
+    var platform_buffer: [64]u8 = undefined;
+    const platform = try bundle_mod.platformKey(&platform_buffer);
+    var manifest = bundle_mod.parseManifest(mem_allocator, manifest_text, platform) catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        error.InvalidManifest => return error.DomainBundleInvalid,
+        error.UnsupportedSchema => return error.DomainBundleInvalid,
+        else => return error.DomainBundleInvalid,
+    };
+    defer manifest.deinit();
+
+    if (manifest.core_compat) |required| {
+        if (!bundle_mod.coreCompatible(runtime_version, required)) return error.DomainBundleIncompatible;
+    }
+
+    if (options.dict) {
+        if (manifest.dict_path) |relative| {
+            const dict_path = try bundle_mod.joinPath(mem_allocator, release_dir, relative);
+            defer mem_allocator.free(dict_path);
+            const dict_path_z = try mem_allocator.dupeZ(u8, dict_path);
+            defer mem_allocator.free(dict_path_z);
+            try loadDictFile(engine, dict_path_z.ptr, .domain);
+        }
+    }
+
+    if (!options.plugins) return;
+
+    for (manifest.plugins) |spec| {
+        const plugin_path = try bundle_mod.joinPath(mem_allocator, release_dir, spec.path);
+        defer mem_allocator.free(plugin_path);
+        const plugin_path_z = try mem_allocator.dupeZ(u8, plugin_path);
+        defer mem_allocator.free(plugin_path_z);
+
+        if (options.verify) {
+            if (spec.sha256) |expected| {
+                const digest = bundle_mod.sha256File(plugin_path_z.ptr) catch
+                    return error.DomainBundleIo;
+                var hex_buffer: [64]u8 = undefined;
+                const actual = bundle_mod.hexOf(digest, &hex_buffer);
+                if (!std.ascii.eqlIgnoreCase(actual, expected)) return error.DomainBundleHash;
+            }
+        }
+
+        const config = try buildBundlePluginConfig(mem_allocator, release_dir, spec);
+        defer mem_allocator.free(config);
+        const config_z = try mem_allocator.dupeZ(u8, config);
+        defer mem_allocator.free(config_z);
+
+        const status = nx_load_plugin(engine, plugin_path_z.ptr, config_z.ptr);
+        if (status != .ok) return error.DomainBundlePlugin;
+    }
+}
+
+/// Merge the bundle's declared knobs with the values only the host can resolve: the
+/// absolute artifact path and the thread-safety declaration.
+fn buildBundlePluginConfig(
+    mem_allocator: std.mem.Allocator,
+    release_dir: []const u8,
+    spec: bundle_mod.PluginSpec,
+) ![]u8 {
+    var out = std.ArrayList(u8).empty;
+    errdefer out.deinit(mem_allocator);
+    try out.appendSlice(mem_allocator, "{");
+
+    if (spec.artifact) |relative| {
+        const artifact_path = try bundle_mod.joinPath(mem_allocator, release_dir, relative);
+        defer mem_allocator.free(artifact_path);
+        try out.appendSlice(mem_allocator, "\"artifact\":");
+        try appendJsonString(&out, mem_allocator, artifact_path);
+        try out.append(mem_allocator, ',');
+    }
+    // The core reads this flag when deciding whether batch workers may run in parallel.
+    // Bundle-declared configs may override it, so it is only a default.
+    try out.appendSlice(mem_allocator, "\"thread_safe\":true");
+
+    if (spec.config_json) |config| {
+        const trimmed = std.mem.trim(u8, config, " \t\r\n");
+        if (trimmed.len > 2) {
+            try out.append(mem_allocator, ',');
+            // Splice the object body without its braces.
+            try out.appendSlice(mem_allocator, trimmed[1 .. trimmed.len - 1]);
+        }
+    }
+    try out.append(mem_allocator, '}');
+    return out.toOwnedSlice(mem_allocator);
+}
+
+fn appendJsonString(out: *std.ArrayList(u8), mem_allocator: std.mem.Allocator, text: []const u8) !void {
+    try out.append(mem_allocator, '"');
+    for (text) |byte| {
+        switch (byte) {
+            '"' => try out.appendSlice(mem_allocator, "\\\""),
+            '\\' => try out.appendSlice(mem_allocator, "\\\\"),
+            '\n' => try out.appendSlice(mem_allocator, "\\n"),
+            '\r' => try out.appendSlice(mem_allocator, "\\r"),
+            '\t' => try out.appendSlice(mem_allocator, "\\t"),
+            else => try out.append(mem_allocator, byte),
+        }
+    }
+    try out.append(mem_allocator, '"');
 }
 
 export fn nx_set_rule_config(
@@ -338,10 +562,15 @@ fn statusFromError(err: anyerror) NxStatus {
         error.InvalidDictionary,
         error.InputTooLarge,
         error.RuleMatchBudgetExceeded,
+        // A bundle that names an unsupported schema or an incompatible core is a
+        // configuration problem, not an I/O or plugin failure.
+        error.DomainBundleInvalid,
+        error.DomainBundleIncompatible,
         => .invalid_config,
         error.Io,
         error.FileNotFound,
         error.AccessDenied,
+        error.DomainBundleIo,
         => .io,
         error.Plugin,
         error.PluginOpenFailed,
@@ -353,6 +582,9 @@ fn statusFromError(err: anyerror) NxStatus {
         error.PluginProvideFailed,
         error.PluginCandidateInvalid,
         error.PluginInputTooLarge,
+        // Hash mismatch means the bundle on disk is not the one that was published.
+        error.DomainBundleHash,
+        error.DomainBundlePlugin,
         => .plugin,
         else => .internal,
     };

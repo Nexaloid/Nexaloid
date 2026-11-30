@@ -1,0 +1,437 @@
+//! Domain release bundle support for the C ABI.
+//!
+//! A domain bundle is a directory published by `domainkit` containing a domain
+//! dictionary, one or more entity artifacts, and (for self-contained bundles) the provider
+//! binaries needed to load them, described by `release.json`.
+//!
+//! Before this module a consumer had to open the bundle by hand: pick the dictionary,
+//! pick the artifact, work out which provider binary to use, and hand-write a per-plugin
+//! JSON config whose keys were only documented in a README. `nx_load_domain_bundle` turns
+//! that into one call.
+//!
+//! This file holds the pure logic (manifest parsing, platform selection, version
+//! compatibility, hashing) so it can be unit tested without loading dynamic libraries. The
+//! orchestration lives in `nexaloid_ffi.zig` next to the other loader entry points.
+
+const std = @import("std");
+const builtin = @import("builtin");
+const c = @cImport({
+    @cInclude("stdio.h");
+});
+
+pub const schema = "nexaloid.domain.release.v1";
+
+/// One provider binary declared by the bundle.
+pub const PluginSpec = struct {
+    name: []const u8,
+    kind: ?[]const u8 = null,
+    abi_version: ?u32 = null,
+    /// Artifact path relative to the release directory.
+    artifact: ?[]const u8 = null,
+    /// Serialized JSON object of provider-specific knobs, e.g. {"min_margin":90.0}.
+    config_json: ?[]const u8 = null,
+    /// Provider binary path relative to the release directory, already platform-resolved.
+    path: []const u8 = "",
+    sha256: ?[]const u8 = null,
+};
+
+pub const Manifest = struct {
+    arena: std.heap.ArenaAllocator,
+    name: []const u8,
+    version: []const u8,
+    /// Required core version from `compat.core`, if declared.
+    core_compat: ?[]const u8 = null,
+    /// Domain dictionary path relative to the release directory.
+    dict_path: ?[]const u8 = null,
+    plugins: []PluginSpec = &.{},
+
+    pub fn deinit(self: *Manifest) void {
+        self.arena.deinit();
+    }
+};
+
+pub const LoadError = error{
+    Io,
+    InvalidManifest,
+    UnsupportedSchema,
+    NoPlatformPlugin,
+    IncompatibleCore,
+    HashMismatch,
+};
+
+pub const Version = struct {
+    major: u32,
+    minor: u32,
+    patch: u32,
+
+    pub fn parse(text: []const u8) ?Version {
+        var it = std.mem.splitScalar(u8, std.mem.trim(u8, text, " \t\r\n"), '.');
+        const major = std.fmt.parseInt(u32, it.next() orelse return null, 10) catch return null;
+        const minor = std.fmt.parseInt(u32, it.next() orelse "0", 10) catch return null;
+        const patch_text = it.next() orelse "0";
+        const patch = std.fmt.parseInt(u32, patch_text, 10) catch 0;
+        return .{ .major = major, .minor = minor, .patch = patch };
+    }
+
+    pub fn atLeast(self: Version, other: Version) bool {
+        if (self.major != other.major) return self.major > other.major;
+        if (self.minor != other.minor) return self.minor > other.minor;
+        return self.patch >= other.patch;
+    }
+};
+
+/// Mirrors the Python loader in `domainkit`: a bundle is compatible when the running core is
+/// on the same major.minor line and is not older than the declared requirement. A
+/// development build is always accepted so local work is not blocked by release metadata.
+pub fn coreCompatible(actual_text: []const u8, required_text: []const u8) bool {
+    if (std.mem.indexOf(u8, actual_text, "dev") != null) return true;
+    const required = Version.parse(required_text) orelse return true;
+    const actual = Version.parse(actual_text) orelse return true;
+    if (actual.major != required.major or actual.minor != required.minor) return false;
+    return actual.atLeast(required);
+}
+
+/// Platform key used to select a provider binary, matching the directory names used by the
+/// packaging tools (`windows-x64`, `linux-x64`, `macos-arm64`, ...).
+pub fn platformKey(buf: []u8) ![]const u8 {
+    const os = switch (builtin.os.tag) {
+        .windows => "windows",
+        .linux => "linux",
+        .macos => "macos",
+        else => @tagName(builtin.os.tag),
+    };
+    const arch = switch (builtin.cpu.arch) {
+        .x86_64 => "x64",
+        .aarch64 => "arm64",
+        else => @tagName(builtin.cpu.arch),
+    };
+    return std.fmt.bufPrint(buf, "{s}-{s}", .{ os, arch });
+}
+
+/// Join a release directory with a bundle-relative path. Bundle paths always use `/`, so the
+/// separator is normalized for the host.
+pub fn joinPath(allocator: std.mem.Allocator, dir: []const u8, relative: []const u8) ![]u8 {
+    const trimmed = std.mem.trimEnd(u8, dir, "/\\");
+    const separator: usize = if (trimmed.len == 0) 0 else 1;
+    const out = try allocator.alloc(u8, trimmed.len + separator + relative.len);
+    @memcpy(out[0..trimmed.len], trimmed);
+    var cursor: usize = trimmed.len;
+    if (separator != 0) {
+        out[cursor] = std.fs.path.sep;
+        cursor += 1;
+    }
+    // Bundle paths are written with '/' regardless of the host that produced them.
+    for (relative) |byte| {
+        out[cursor] = if (byte == '/' or byte == '\\') std.fs.path.sep else byte;
+        cursor += 1;
+    }
+    return out;
+}
+
+fn valueString(value: std.json.Value) ?[]const u8 {
+    return switch (value) {
+        .string => |text| text,
+        else => null,
+    };
+}
+
+fn appendJsonValue(out: *std.ArrayList(u8), allocator: std.mem.Allocator, value: std.json.Value) !void {
+    switch (value) {
+        .null => try out.appendSlice(allocator, "null"),
+        .bool => |flag| try out.appendSlice(allocator, if (flag) "true" else "false"),
+        .integer => |number| {
+            var scratch: [32]u8 = undefined;
+            try out.appendSlice(allocator, try std.fmt.bufPrint(&scratch, "{d}", .{number}));
+        },
+        .float => |number| {
+            // Fixed decimal rather than exponent form: provider JSON parsers are simple and
+            // a margin of 90.0 must not arrive as 9e1.
+            var scratch: [64]u8 = undefined;
+            const text = if (@abs(number) >= 1e15)
+                try std.fmt.bufPrint(&scratch, "{d}", .{number})
+            else
+                try std.fmt.bufPrint(&scratch, "{d:.6}", .{number});
+            try out.appendSlice(allocator, text);
+        },
+        .number_string => |text| try out.appendSlice(allocator, text),
+        .string => |text| {
+            try out.append(allocator, '"');
+            for (text) |byte| {
+                switch (byte) {
+                    '"' => try out.appendSlice(allocator, "\\\""),
+                    '\\' => try out.appendSlice(allocator, "\\\\"),
+                    '\n' => try out.appendSlice(allocator, "\\n"),
+                    '\r' => try out.appendSlice(allocator, "\\r"),
+                    '\t' => try out.appendSlice(allocator, "\\t"),
+                    else => try out.append(allocator, byte),
+                }
+            }
+            try out.append(allocator, '"');
+        },
+        .array => |items| {
+            try out.append(allocator, '[');
+            for (items.items, 0..) |item, index| {
+                if (index != 0) try out.append(allocator, ',');
+                try appendJsonValue(out, allocator, item);
+            }
+            try out.append(allocator, ']');
+        },
+        .object => |object| {
+            try out.append(allocator, '{');
+            var first = true;
+            var it = object.iterator();
+            while (it.next()) |entry| {
+                if (!first) try out.append(allocator, ',');
+                first = false;
+                try appendJsonValue(out, allocator, .{ .string = entry.key_ptr.* });
+                try out.append(allocator, ':');
+                try appendJsonValue(out, allocator, entry.value_ptr.*);
+            }
+            try out.append(allocator, '}');
+        },
+    }
+}
+
+/// Parse `release.json` and resolve the provider entry for the host platform.
+pub fn parseManifest(allocator: std.mem.Allocator, text: []const u8, platform: []const u8) !Manifest {
+    var arena = std.heap.ArenaAllocator.init(allocator);
+    errdefer arena.deinit();
+    const arena_allocator = arena.allocator();
+
+    var parsed = std.json.parseFromSlice(std.json.Value, arena_allocator, text, .{}) catch
+        return error.InvalidManifest;
+    defer parsed.deinit();
+    const root = switch (parsed.value) {
+        .object => |object| object,
+        else => return error.InvalidManifest,
+    };
+
+    const declared_schema = if (root.get("schema")) |value| valueString(value) else null;
+    if (declared_schema) |name| {
+        if (!std.mem.eql(u8, name, schema)) return error.UnsupportedSchema;
+    }
+
+    const name = if (root.get("name")) |value| valueString(value) orelse "domain" else "domain";
+    const version = if (root.get("version")) |value| valueString(value) orelse "" else "";
+    const core_compat = if (root.get("compat")) |compat| switch (compat) {
+        .object => |object| if (object.get("core")) |value| valueString(value) else null,
+        else => null,
+    } else null;
+    const dict_path = if (root.get("dict")) |dict| switch (dict) {
+        .object => |object| if (object.get("path")) |value| valueString(value) else null,
+        else => null,
+    } else null;
+
+    var plugins = std.ArrayListUnmanaged(PluginSpec).empty;
+    if (root.get("plugins")) |plugins_value| {
+        switch (plugins_value) {
+            .array => |items| {
+                for (items.items) |item| {
+                    const object = switch (item) {
+                        .object => |entry| entry,
+                        else => continue,
+                    };
+                    const plugin_name = if (object.get("name")) |value| valueString(value) orelse "plugin" else "plugin";
+                    const kind = if (object.get("kind")) |value| valueString(value) else null;
+                    const abi_version: ?u32 = if (object.get("abi_version")) |value| switch (value) {
+                        .integer => |number| if (number >= 0 and number <= 255) @intCast(number) else null,
+                        else => null,
+                    } else null;
+                    const artifact = if (object.get("artifact")) |value| valueString(value) else null;
+                    var config_json: ?[]const u8 = null;
+                    if (object.get("config")) |config_value| {
+                        var buffer = std.ArrayList(u8).empty;
+                        try appendJsonValue(&buffer, arena_allocator, config_value);
+                        config_json = buffer.items;
+                    }
+
+                    // Provider binaries are declared per platform; accept a bare
+                    // path/sha256 pair as well so single-platform bundles stay simple.
+                    var path: []const u8 = "";
+                    var sha: ?[]const u8 = null;
+                    if (object.get("platforms")) |platforms_value| {
+                        switch (platforms_value) {
+                            .object => |platforms| {
+                                var chosen: ?std.json.Value = null;
+                                if (platforms.get(platform)) |value| {
+                                    chosen = value;
+                                } else {
+                                    // Fall back to the only entry when the bundle was built
+                                    // for a single platform.
+                                    var count: usize = 0;
+                                    var only: ?std.json.Value = null;
+                                    var it = platforms.iterator();
+                                    while (it.next()) |entry| {
+                                        count += 1;
+                                        only = entry.value_ptr.*;
+                                    }
+                                    if (count == 1) chosen = only;
+                                }
+                                if (chosen) |value| {
+                                    if (value == .object) {
+                                        const entry = value.object;
+                                        if (entry.get("path")) |path_value| path = valueString(path_value) orelse "";
+                                        if (entry.get("sha256")) |sha_value| sha = valueString(sha_value);
+                                    }
+                                }
+                            },
+                            else => {},
+                        }
+                    }
+                    if (path.len == 0) {
+                        if (object.get("path")) |value| path = valueString(value) orelse "";
+                        if (object.get("sha256")) |sha_value| sha = valueString(sha_value);
+                    }
+                    if (path.len == 0) continue;
+
+                    try plugins.append(arena_allocator, .{
+                        .name = plugin_name,
+                        .kind = kind,
+                        .abi_version = abi_version,
+                        .artifact = artifact,
+                        .config_json = config_json,
+                        .path = path,
+                        .sha256 = sha,
+                    });
+                }
+            },
+            else => {},
+        }
+    }
+
+    return .{
+        .arena = arena,
+        .name = name,
+        .version = version,
+        .core_compat = core_compat,
+        .dict_path = dict_path,
+        .plugins = plugins.items,
+    };
+}
+
+/// Streaming SHA-256 so verifying a large artifact does not require holding it in memory.
+pub fn sha256File(path: [*:0]const u8) ![32]u8 {
+    const file = c.fopen(path, "rb") orelse return error.Io;
+    defer _ = c.fclose(file);
+    var hasher = std.crypto.hash.sha2.Sha256.init(.{});
+    var buffer: [64 * 1024]u8 = undefined;
+    while (true) {
+        const read = c.fread(&buffer, 1, buffer.len, file);
+        if (read == 0) break;
+        hasher.update(buffer[0..read]);
+    }
+    var digest: [32]u8 = undefined;
+    hasher.final(&digest);
+    return digest;
+}
+
+pub fn hexOf(digest: [32]u8, buf: *[64]u8) []const u8 {
+    return std.fmt.bufPrint(buf, "{x}", .{&digest}) catch buf[0..0];
+}
+
+/// Read a file fully. Kept here so the manifest path can be read without pulling in the
+/// dictionary loader's size limits.
+pub fn readFile(allocator: std.mem.Allocator, path: [*:0]const u8) ![]u8 {
+    const file = c.fopen(path, "rb") orelse return error.Io;
+    defer _ = c.fclose(file);
+    if (c.fseek(file, 0, c.SEEK_END) != 0) return error.Io;
+    const raw_size = c.ftell(file);
+    if (raw_size < 0) return error.Io;
+    if (c.fseek(file, 0, c.SEEK_SET) != 0) return error.Io;
+    const size = std.math.cast(usize, raw_size) orelse return error.Io;
+    const data = try allocator.alloc(u8, size);
+    errdefer allocator.free(data);
+    if (size != 0 and c.fread(data.ptr, 1, size, file) != size) return error.Io;
+    return data;
+}
+
+test "core compatibility mirrors the domain loader rule" {
+    try std.testing.expect(coreCompatible("0.1.36", "0.1.35"));
+    try std.testing.expect(coreCompatible("0.1.36", "0.1.36"));
+    try std.testing.expect(!coreCompatible("0.1.34", "0.1.35"));
+    // Different major.minor is rejected even when numerically newer.
+    try std.testing.expect(!coreCompatible("0.8.1", "0.1.35"));
+    try std.testing.expect(!coreCompatible("0.2.0", "0.1.35"));
+    // A development build never blocks on release metadata.
+    try std.testing.expect(coreCompatible("0.1.36-dev", "0.9.0"));
+    // Unparseable declarations are ignored rather than failing the load.
+    try std.testing.expect(coreCompatible("0.1.36", "not-a-version"));
+}
+
+test "platformKey is stable and non-empty" {
+    var buffer: [64]u8 = undefined;
+    const key = try platformKey(&buffer);
+    try std.testing.expect(key.len > 4);
+    try std.testing.expect(std.mem.indexOfScalar(u8, key, '-') != null);
+}
+
+test "parseManifest resolves the host platform entry" {
+    const text =
+        \\{
+        \\  "schema": "nexaloid.domain.release.v1",
+        \\  "name": "nexaloid-finance",
+        \\  "version": "0.9.2",
+        \\  "compat": {"core": "0.1.35", "plugin_abi": 2},
+        \\  "dict": {"path": "dict/finance.tsv"},
+        \\  "plugins": [{
+        \\    "name": "nexaloid_plugin_entity_bmes",
+        \\    "kind": "candidate_provider",
+        \\    "abi_version": 2,
+        \\    "artifact": "entity/entity_bmes_finance.nxbmes",
+        \\    "config": {"min_margin": 90.0, "thread_safe": true},
+        \\    "platforms": {
+        \\      "windows-x64": {"path": "lib/windows-x64/entity_bmes.dll", "sha256": "aa"},
+        \\      "linux-x64": {"path": "lib/linux-x64/libentity_bmes.so", "sha256": "bb"}
+        \\    }
+        \\  }]
+        \\}
+    ;
+    var manifest = try parseManifest(std.testing.allocator, text, "linux-x64");
+    defer manifest.deinit();
+
+    try std.testing.expectEqualStrings("nexaloid-finance", manifest.name);
+    try std.testing.expectEqualStrings("0.9.2", manifest.version);
+    try std.testing.expectEqualStrings("0.1.35", manifest.core_compat.?);
+    try std.testing.expectEqualStrings("dict/finance.tsv", manifest.dict_path.?);
+    try std.testing.expectEqual(@as(usize, 1), manifest.plugins.len);
+    const plugin = manifest.plugins[0];
+    try std.testing.expectEqualStrings("nexaloid_plugin_entity_bmes", plugin.name);
+    try std.testing.expectEqualStrings("lib/linux-x64/libentity_bmes.so", plugin.path);
+    try std.testing.expectEqualStrings("entity/entity_bmes_finance.nxbmes", plugin.artifact.?);
+    try std.testing.expectEqual(@as(?u32, 2), plugin.abi_version);
+    // Config is re-serialized so the provider receives JSON, not a host-specific value.
+    const config = plugin.config_json.?;
+    try std.testing.expect(std.mem.indexOf(u8, config, "\"min_margin\"") != null);
+    try std.testing.expect(std.mem.indexOf(u8, config, "90.000000") != null);
+    try std.testing.expect(std.mem.indexOf(u8, config, "\"thread_safe\":true") != null);
+}
+
+test "parseManifest falls back to a single-platform bundle" {
+    const text =
+        \\{"schema":"nexaloid.domain.release.v1","name":"x","version":"1.0.0",
+        \\ "dict":{"path":"dict/x.tsv"},
+        \\ "plugins":[{"name":"p","artifact":"entity/x.nxbmes",
+        \\ "platforms":{"some-other-platform":{"path":"lib/p.dll","sha256":"cc"}}}]}
+    ;
+    var manifest = try parseManifest(std.testing.allocator, text, "windows-x64");
+    defer manifest.deinit();
+    try std.testing.expectEqualStrings("lib/p.dll", manifest.plugins[0].path);
+}
+
+test "parseManifest rejects the wrong schema and malformed json" {
+    try std.testing.expectError(
+        error.UnsupportedSchema,
+        parseManifest(std.testing.allocator, "{\"schema\":\"other.v9\"}", "linux-x64"),
+    );
+    try std.testing.expectError(
+        error.InvalidManifest,
+        parseManifest(std.testing.allocator, "not json", "linux-x64"),
+    );
+}
+
+test "joinPath normalizes separators" {
+    const joined = try joinPath(std.testing.allocator, "releases/0.9.2/", "lib/x.dll");
+    defer std.testing.allocator.free(joined);
+    try std.testing.expect(std.mem.endsWith(u8, joined, "lib" ++ [_]u8{std.fs.path.sep} ++ "x.dll"));
+    try std.testing.expect(std.mem.indexOf(u8, joined, "//") == null);
+}

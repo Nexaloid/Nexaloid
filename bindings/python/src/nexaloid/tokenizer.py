@@ -58,6 +58,16 @@ _CALLBACK = ctypes.CFUNCTYPE(
     ctypes.c_void_p,
 )
 
+
+class _NxPluginMetadata(ctypes.Structure):
+    _fields_ = [
+        ("abi_version", ctypes.c_uint32),
+        ("name", ctypes.c_char_p),
+        ("version", ctypes.c_char_p),
+        ("kind", ctypes.c_uint32),
+        ("thread_safe", ctypes.c_uint32),
+    ]
+
 _BATCH_CALLBACK = ctypes.CFUNCTYPE(
     None,
     ctypes.c_uint32,
@@ -151,6 +161,15 @@ def hmm_manifest_path() -> Path:
 
 def hmm_manifest() -> dict:
     return json.loads(hmm_manifest_path().read_text(encoding="utf-8"))
+
+
+def runtime_version() -> str:
+    """Version of the loaded native core.
+
+    Domain bundles declare `compat.core`; comparing it against this is how a caller can
+    tell, before loading anything, whether the bundle was built for this core line.
+    """
+    return _LIB.nx_runtime_version().decode("utf-8", "replace")
 
 
 # Runtime candidate scores. The release manifest is the source of truth (it is
@@ -400,6 +419,20 @@ _LIB.nx_clear_rules.argtypes = [ctypes.c_void_p]
 _LIB.nx_clear_rules.restype = ctypes.c_int
 _LIB.nx_load_plugin.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_char_p]
 _LIB.nx_load_plugin.restype = ctypes.c_int
+_LIB.nx_load_domain_bundle.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_char_p]
+_LIB.nx_load_domain_bundle.restype = ctypes.c_int
+_LIB.nx_runtime_version.argtypes = []
+_LIB.nx_runtime_version.restype = ctypes.c_char_p
+_LIB.nx_plugin_count.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_uint32)]
+_LIB.nx_plugin_count.restype = ctypes.c_int
+_LIB.nx_plugin_metadata_at.argtypes = [ctypes.c_void_p, ctypes.c_uint32, ctypes.POINTER(_NxPluginMetadata)]
+_LIB.nx_plugin_metadata_at.restype = ctypes.c_int
+_LIB.nx_plugin_default_config_at.argtypes = [
+    ctypes.c_void_p,
+    ctypes.c_uint32,
+    ctypes.POINTER(ctypes.c_char_p),
+]
+_LIB.nx_plugin_default_config_at.restype = ctypes.c_int
 _LIB.nx_tokenize.argtypes = [
     ctypes.c_void_p,
     ctypes.c_char_p,
@@ -624,6 +657,69 @@ class Tokenizer:
             config_data = None if config_json is None else config_json.encode("utf-8")
             self._check(_LIB.nx_load_plugin(self._engine, path_data, config_data))
             self._plugins_loaded = True
+
+    def plugins(self) -> list[dict]:
+        """Describe the providers loaded on this engine.
+
+        Each entry reports the plugin's own metadata plus the config defaults it declares,
+        so a caller can see which keys exist instead of hardcoding a per-plugin schema.
+        """
+        with self._lock:
+            self._ensure_open()
+            count = ctypes.c_uint32(0)
+            self._check(_LIB.nx_plugin_count(self._engine, ctypes.byref(count)))
+            described: list[dict] = []
+            for index in range(count.value):
+                metadata = _NxPluginMetadata()
+                self._check(_LIB.nx_plugin_metadata_at(self._engine, index, ctypes.byref(metadata)))
+                declared = ctypes.c_char_p()
+                status = _LIB.nx_plugin_default_config_at(self._engine, index, ctypes.byref(declared))
+                defaults = None
+                if status == 0 and declared.value:
+                    try:
+                        defaults = json.loads(declared.value.decode("utf-8"))
+                    except ValueError:
+                        defaults = None
+                described.append(
+                    {
+                        "index": index,
+                        "name": metadata.name.decode("utf-8", "replace") if metadata.name else None,
+                        "version": metadata.version.decode("utf-8", "replace") if metadata.version else None,
+                        "abi_version": metadata.abi_version,
+                        "kind": metadata.kind,
+                        "thread_safe": bool(metadata.thread_safe),
+                        "default_config": defaults,
+                    }
+                )
+            return described
+
+    def load_domain_bundle(
+        self,
+        release_dir: str | os.PathLike[str],
+        options: dict | None = None,
+    ) -> dict:
+        """Load a published domain release bundle in one call.
+
+        Reads ``release_dir/release.json``, checks the declared core compatibility, loads
+        the domain dictionary with domain provenance, and loads every provider the bundle
+        declares. Replaces the manual open-manifest / pick-dictionary / guess-the-plugin-
+        config sequence.
+        """
+        with self._lock:
+            self._ensure_open()
+            resolved = Path(release_dir)
+            if not resolved.is_dir():
+                raise NexaloidError(f"domain bundle directory not found: {resolved}")
+            manifest_path = resolved / "release.json"
+            if not manifest_path.is_file():
+                raise NexaloidError(f"domain bundle is missing release.json: {resolved}")
+            options_json = json.dumps(options) if options is not None else None
+            data = str(resolved).encode("utf-8")
+            extra = None if options_json is None else options_json.encode("utf-8")
+            self._check(_LIB.nx_load_domain_bundle(self._engine, data, extra))
+            self._plugins_loaded = True
+            self._hmm_search_cache.clear()
+            return json.loads(manifest_path.read_text(encoding="utf-8"))
 
     def load_plugins(self, path: str | os.PathLike[str], config_json: str | None = None) -> None:
         with self._lock:
