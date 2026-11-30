@@ -7,8 +7,11 @@ const lattice_mod = @import("../lattice/lattice.zig");
 const types = @import("../types.zig");
 
 const min_abi_version = 1;
-const max_abi_version = 2;
+const max_abi_version = 3;
 const candidate_provider_kind = 1;
+const edge_scorer_kind = 3;
+const token_filter_kind = 4;
+const token_expander_kind = 5;
 const max_plugin_candidates_base = 1024;
 const max_plugin_candidates_per_char = 64;
 
@@ -59,11 +62,28 @@ const NxPluginFreeFn = *const fn (?*NxPlugin) callconv(.c) void;
 const NxPluginGetInfoFn = *const fn (?*NxPlugin, *NxPluginInfo) callconv(.c) c_int;
 const NxPluginProvideCandidatesFn = *const fn (?*NxPlugin, *const NxPluginInput, NxPluginCandidateCallback, ?*anyopaque) callconv(.c) c_int;
 
+const NxPluginEdge = extern struct {
+    start_char: u32,
+    end_char: u32,
+    score: f32,
+    source: u16,
+    flags: u16,
+};
+
+const NxPluginScoreEdgesFn = *const fn (?*NxPlugin, *const NxPluginInput, [*]NxPluginEdge, usize) callconv(.c) c_int;
+const NxPluginFilterTokensFn = *const fn (?*NxPlugin, *const NxPluginInput, [*]const NxPluginEdge, usize, [*]u8) callconv(.c) c_int;
+const NxPluginExpansionCallback = *const fn (usize, *const NxPluginEdge, ?*anyopaque) callconv(.c) void;
+const NxPluginExpandTokensFn = *const fn (?*NxPlugin, *const NxPluginInput, [*]const NxPluginEdge, usize, NxPluginExpansionCallback, ?*anyopaque) callconv(.c) c_int;
+
 pub const LoadedPlugin = struct {
     lib: DynamicLibrary,
     instance: ?*NxPlugin,
     free_fn: NxPluginFreeFn,
-    provide_candidates_fn: NxPluginProvideCandidatesFn,
+    kind: u32,
+    provide_candidates_fn: ?NxPluginProvideCandidatesFn = null,
+    score_edges_fn: ?NxPluginScoreEdgesFn = null,
+    filter_tokens_fn: ?NxPluginFilterTokensFn = null,
+    expand_tokens_fn: ?NxPluginExpandTokensFn = null,
     /// Declared by the plugin config (`"thread_safe": true`). The core only
     /// parallelizes batch tokenization when every loaded plugin opts in.
     thread_safe: bool = false,
@@ -80,6 +100,7 @@ pub const LoadedPlugin = struct {
         chars: []const types.NxChar,
         lattice: *lattice_mod.Lattice,
     ) !void {
+        const provide = self.provide_candidates_fn orelse return;
         _ = allocator;
         if (chars.len > std.math.maxInt(u32)) return error.PluginInputTooLarge;
         var ctx = CandidateCtx{
@@ -94,10 +115,158 @@ pub const LoadedPlugin = struct {
             .chars = @ptrCast(chars.ptr),
         };
 
-        if (self.provide_candidates_fn(self.instance, &input, onCandidate, &ctx) != 0) return error.PluginProvideFailed;
+        if (provide(self.instance, &input, onCandidate, &ctx) != 0) return error.PluginProvideFailed;
         if (ctx.invalid) return error.PluginCandidateInvalid;
     }
+
+    pub fn scoreEdges(
+        self: *LoadedPlugin,
+        text: []const u8,
+        chars: []const types.NxChar,
+        edges: []types.NxEdge,
+    ) !void {
+        const score = self.score_edges_fn orelse return;
+        if (edges.len > std.math.maxInt(u32)) return error.PluginInputTooLarge;
+        const input = pluginInput(text, chars);
+        const views = try std.heap.c_allocator.alloc(NxPluginEdge, edges.len);
+        defer std.heap.c_allocator.free(views);
+        for (edges, 0..) |edge, index| {
+            views[index] = .{
+                .start_char = edge.start_char,
+                .end_char = edge.end_char,
+                .score = edge.score,
+                .source = @intFromEnum(edge.source),
+                .flags = edge.flags,
+            };
+        }
+        if (score(self.instance, &input, views.ptr, views.len) != 0) return error.PluginScoreFailed;
+        for (views, 0..) |view, index| {
+            if (view.start_char != edges[index].start_char or view.end_char != edges[index].end_char) {
+                return error.PluginScoreInvalid;
+            }
+            if (!std.math.isFinite(view.score)) return error.PluginScoreInvalid;
+            edges[index].score = view.score;
+        }
+    }
+
+    pub fn filterTokens(
+        self: *LoadedPlugin,
+        text: []const u8,
+        chars: []const types.NxChar,
+        tokens: *std.ArrayListUnmanaged(types.NxEdge),
+    ) !void {
+        const filter = self.filter_tokens_fn orelse return;
+        const input = pluginInput(text, chars);
+        const views = try std.heap.c_allocator.alloc(NxPluginEdge, tokens.items.len);
+        defer std.heap.c_allocator.free(views);
+        const keep = try std.heap.c_allocator.alloc(u8, tokens.items.len);
+        defer std.heap.c_allocator.free(keep);
+        for (tokens.items, 0..) |token, index| {
+            views[index] = .{
+                .start_char = token.start_char,
+                .end_char = token.end_char,
+                .score = token.score,
+                .source = @intFromEnum(token.source),
+                .flags = token.flags,
+            };
+            keep[index] = 1;
+        }
+        if (filter(self.instance, &input, views.ptr, views.len, keep.ptr) != 0) return error.PluginFilterFailed;
+        var index: usize = 0;
+        while (index < tokens.items.len) {
+            if (keep[index] == 0) {
+                _ = tokens.orderedRemove(index);
+            } else {
+                index += 1;
+            }
+        }
+    }
+
+    pub fn expandTokens(
+        self: *LoadedPlugin,
+        text: []const u8,
+        chars: []const types.NxChar,
+        tokens: *std.ArrayListUnmanaged(types.NxEdge),
+    ) !void {
+        const expand = self.expand_tokens_fn orelse return;
+        const input = pluginInput(text, chars);
+        const views = try std.heap.c_allocator.alloc(NxPluginEdge, tokens.items.len);
+        defer std.heap.c_allocator.free(views);
+        for (tokens.items, 0..) |token, index| {
+            views[index] = .{
+                .start_char = token.start_char,
+                .end_char = token.end_char,
+                .score = token.score,
+                .source = @intFromEnum(token.source),
+                .flags = token.flags,
+            };
+        }
+
+        const ReplacementList = std.ArrayListUnmanaged(types.NxEdge);
+        const replacements = try std.heap.c_allocator.alloc(ReplacementList, tokens.items.len);
+        defer {
+            for (replacements) |*list| list.deinit(std.heap.c_allocator);
+            std.heap.c_allocator.free(replacements);
+        }
+        for (replacements) |*list| list.* = .empty;
+
+        var ctx = ExpansionCtx{
+            .chars = chars,
+            .tokens = tokens.items,
+            .replacements = replacements,
+        };
+        if (expand(self.instance, &input, views.ptr, views.len, onExpansion, &ctx) != 0) return error.PluginExpandFailed;
+
+        var rebuilt: std.ArrayListUnmanaged(types.NxEdge) = .empty;
+        errdefer rebuilt.deinit(std.heap.c_allocator);
+        for (tokens.items, 0..) |token, index| {
+            if (replacements[index].items.len == 0) {
+                try rebuilt.append(std.heap.c_allocator, token);
+            } else {
+                for (replacements[index].items) |replacement| try rebuilt.append(std.heap.c_allocator, replacement);
+            }
+        }
+        tokens.deinit(std.heap.c_allocator);
+        tokens.* = rebuilt;
+    }
 };
+
+fn pluginInput(text: []const u8, chars: []const types.NxChar) NxPluginInput {
+    return .{
+        .text = text.ptr,
+        .text_len = text.len,
+        .char_len = @intCast(chars.len),
+        .chars = @ptrCast(chars.ptr),
+    };
+}
+
+const ExpansionCtx = struct {
+    chars: []const types.NxChar,
+    tokens: []const types.NxEdge,
+    replacements: []std.ArrayListUnmanaged(types.NxEdge),
+};
+
+fn onExpansion(token_index: usize, replacement: *const NxPluginEdge, user_data: ?*anyopaque) callconv(.c) void {
+    const ctx: *ExpansionCtx = @ptrCast(@alignCast(user_data orelse return));
+    if (token_index >= ctx.tokens.len) return;
+    const token = ctx.tokens[token_index];
+    if (replacement.start_char < token.start_char or replacement.end_char > token.end_char or replacement.end_char <= replacement.start_char) return;
+    if (replacement.end_char > ctx.chars.len) return;
+    if (!std.math.isFinite(replacement.score)) return;
+    const start_byte = ctx.chars[replacement.start_char].start_byte;
+    const end_byte = ctx.chars[replacement.end_char - 1].end_byte;
+    ctx.replacements[token_index].append(std.heap.c_allocator, .{
+        .start_char = replacement.start_char,
+        .end_char = replacement.end_char,
+        .start_byte = start_byte,
+        .end_byte = end_byte,
+        .word_id = 0,
+        .pos_id = 0,
+        .score = replacement.score,
+        .source = .plugin,
+        .flags = replacement.flags,
+    }) catch {};
+}
 
 pub fn load(allocator: std.mem.Allocator, path: [*:0]const u8, config_json: ?[*:0]const u8) !LoadedPlugin {
     const abs_path = std.fs.path.resolve(allocator, &.{std.mem.span(path)}) catch return error.PluginOpenFailed;
@@ -111,7 +280,6 @@ pub fn load(allocator: std.mem.Allocator, path: [*:0]const u8, config_json: ?[*:
     const init_fn = lib.lookup(NxPluginInitFn, "nx_plugin_init") orelse return error.PluginSymbolMissing;
     const free_fn = lib.lookup(NxPluginFreeFn, "nx_plugin_free") orelse return error.PluginSymbolMissing;
     const get_info_fn = lib.lookup(NxPluginGetInfoFn, "nx_plugin_get_info") orelse return error.PluginSymbolMissing;
-    const provide_fn = lib.lookup(NxPluginProvideCandidatesFn, "nx_plugin_provide_candidates") orelse return error.PluginSymbolMissing;
 
     var instance: ?*NxPlugin = null;
     if (init_fn(config_json, &instance) != 0 or instance == null) return error.PluginInitFailed;
@@ -125,15 +293,30 @@ pub fn load(allocator: std.mem.Allocator, path: [*:0]const u8, config_json: ?[*:
     };
     if (get_info_fn(instance, &info) != 0) return error.PluginInfoFailed;
     if (info.abi_version < min_abi_version or info.abi_version > max_abi_version) return error.PluginAbiMismatch;
-    if (info.kind != candidate_provider_kind) return error.PluginKindMismatch;
 
-    return .{
+    var plugin = LoadedPlugin{
         .lib = lib,
         .instance = instance,
         .free_fn = free_fn,
-        .provide_candidates_fn = provide_fn,
+        .kind = info.kind,
         .thread_safe = configDeclaresThreadSafe(allocator, config_json),
     };
+    switch (info.kind) {
+        candidate_provider_kind => {
+            plugin.provide_candidates_fn = lib.lookup(NxPluginProvideCandidatesFn, "nx_plugin_provide_candidates") orelse return error.PluginSymbolMissing;
+        },
+        edge_scorer_kind => {
+            plugin.score_edges_fn = lib.lookup(NxPluginScoreEdgesFn, "nx_plugin_score_edges") orelse return error.PluginSymbolMissing;
+        },
+        token_filter_kind => {
+            plugin.filter_tokens_fn = lib.lookup(NxPluginFilterTokensFn, "nx_plugin_filter_tokens") orelse return error.PluginSymbolMissing;
+        },
+        token_expander_kind => {
+            plugin.expand_tokens_fn = lib.lookup(NxPluginExpandTokensFn, "nx_plugin_expand_tokens") orelse return error.PluginSymbolMissing;
+        },
+        else => return error.PluginKindMismatch,
+    }
+    return plugin;
 }
 
 fn configDeclaresThreadSafe(allocator: std.mem.Allocator, config_json: ?[*:0]const u8) bool {
