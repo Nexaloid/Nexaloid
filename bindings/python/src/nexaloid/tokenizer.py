@@ -153,6 +153,43 @@ def hmm_manifest() -> dict:
     return json.loads(hmm_manifest_path().read_text(encoding="utf-8"))
 
 
+# Runtime candidate scores. The release manifest is the source of truth (it is
+# regenerated with the artifact and `check_nxhmm.py` fails if it disagrees with the
+# plugin's compiled-in defaults), so the binding must not invent its own constants.
+_HMM_DEFAULT_RUNTIME = {"hmm_score": -14.0, "lexicon_score": -5.0}
+
+
+def hmm_runtime_params() -> dict:
+    try:
+        runtime = hmm_manifest().get("runtime")
+    except (OSError, ValueError, KeyError):
+        runtime = None
+    if not isinstance(runtime, dict):
+        return dict(_HMM_DEFAULT_RUNTIME)
+    params = dict(_HMM_DEFAULT_RUNTIME)
+    for key in params:
+        value = runtime.get(key)
+        if isinstance(value, (int, float)):
+            params[key] = float(value)
+    return params
+
+
+def hmm_plugin_config(artifact: Path | None = None) -> str:
+    # `thread_safe` is what lets nx_tokenize_batch stay parallel: the provider is
+    # read-only after init (shared immutable model, per-call scratch), so omitting
+    # this flag silently serializes batch tokenization whenever HMM is loaded.
+    params = hmm_runtime_params()
+    return json.dumps(
+        {
+            "artifact": str(artifact if artifact is not None else hmm_artifact_path()),
+            "hmm_score": params["hmm_score"],
+            "lexicon_score": params["lexicon_score"],
+            "thread_safe": True,
+        },
+        sort_keys=True,
+    )
+
+
 def entity_artifact_path() -> Path:
     repo_artifact = _REPO_ENTITY_DIR / _ENTITY_ARTIFACT
     if repo_artifact.exists():
@@ -794,7 +831,7 @@ class Tokenizer:
             plugin_path = _resolve_hmm_plugin_path()
             if not plugin_path.exists():
                 raise NexaloidError(f"HMM plugin not found: {plugin_path}")
-            config_json = json.dumps({"artifact": str(hmm_artifact_path()), "hmm_score": -14.0})
+            config_json = hmm_plugin_config()
             candidate = self._open_engine()
             try:
                 for word, score in self._words.items():
