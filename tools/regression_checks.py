@@ -3,6 +3,7 @@ from __future__ import annotations
 import os
 import sys
 import hashlib
+import json
 import tempfile
 import threading
 import time
@@ -433,7 +434,9 @@ def check_python_entity_artifact_path() -> None:
         entity_artifact_path,
         entity_manifest,
         entity_manifest_path,
+        entity_plugin_config,
         entity_plugin_path,
+        entity_runtime_params,
     )
 
     assert entity_artifact_path() == ROOT / "data" / "entity" / "entity_bmes_perceptron.nxbmes"
@@ -447,6 +450,23 @@ def check_python_entity_artifact_path() -> None:
     assert "Distribution: public" in (ROOT / "data" / "entity" / "MODEL_LICENSE.txt").read_text(encoding="utf-8")
     assert "Apache License" in (ROOT / "data" / "entity" / "APACHE-2.0.txt").read_text(encoding="utf-8")
     assert entity_plugin_path().name.startswith("nexaloid_plugin_entity_bmes")
+
+    # The binding must build its config from the manifest rather than inventing literals,
+    # and must declare thread_safe: a bare artifact path cannot carry the flag and silently
+    # serializes batch tokenization (measured 1.26x).
+    runtime = manifest["runtime"]
+    params = entity_runtime_params()
+    config = json.loads(entity_plugin_config())
+    assert runtime["thread_safe"] is True
+    assert config["thread_safe"] is True
+    for key in ("score_per_char", "edge_penalty", "min_margin"):
+        assert params[key] == runtime[key], (key, params[key], runtime[key])
+        assert config[key] == runtime[key], (key, config[key], runtime[key])
+    assert config["artifact"] == str(entity_artifact_path())
+    # Plugin identity belongs in the manifest so a packaged artifact cannot describe a
+    # different binary.
+    assert runtime["abi_version"] == 2
+    assert runtime["plugin_version"]
 
 
 def check_python_hmm_true_enabled() -> None:

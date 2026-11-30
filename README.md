@@ -411,23 +411,19 @@ python tools/stage_assets.py
 Load the plugin with either an artifact path or JSON configuration:
 
 ```json
-{"artifact":"data/entity/entity_bmes_perceptron.nxbmes","score_per_char":3.0,"edge_penalty":10.0,"min_margin":35.0,"min_chars":2,"max_chars":64,"flags":4}
+{"artifact":"data/entity/entity_bmes_perceptron.nxbmes","score_per_char":3.0,"edge_penalty":10.0,"min_margin":35.0,"min_chars":2,"max_chars":64,"flags":4,"thread_safe":true}
 ```
 
-Python packages expose both bundled paths:
+Pass JSON rather than a bare path: `thread_safe` can only be declared in the config, and the provider holds no mutable state after init, so omitting the flag needlessly serializes batch tokenization (measured `1.26x` slower on an 8-thread batch). `manifest["runtime"]` publishes these values and the bindings build the config for you:
 
 ```python
-import json
-from nexaloid import Tokenizer, entity_artifact_path, entity_plugin_path
+from nexaloid import Tokenizer, entity_plugin_config, entity_plugin_path
 
 tokenizer = Tokenizer()
-tokenizer.load_plugin(
-    entity_plugin_path(),
-    json.dumps({"artifact": str(entity_artifact_path())}),
-)
+tokenizer.load_plugin(entity_plugin_path(), entity_plugin_config())
 ```
 
-For each decoded entity, `min_margin` filters the average per-character emission margin. Terms already present in the model's general lexicon are not emitted, keeping this CandidateProvider focused on unknown entities. Accepted scores are `min(400, score_per_char * margin - edge_penalty)`, so length alone cannot dominate dictionary paths. Model features are indexed at load time, and a high-precision gate skips full Viterbi inference on text without a strong entity signal. Unicode whitespace and punctuation are hard boundaries; `·`, `-`, `‐`, `‑`, `&`, and `/` remain internal only when both neighbors are letters or digits. ASCII entities still require ASCII boundaries. Emitted tokens use `source=plugin`, and `flags` defaults to `4` so it does not overlap the HMM plugin's `1`/`2` values. The bundled release-safe model is trained from THUOCL (MIT), JD comments (Apache-2.0), and deterministic synthetic examples; its manifest reports dev F1 `0.793487` and test F1 `0.864987`. As with every loaded plugin, batch tokenization is currently serialized.
+For each decoded entity, `min_margin` filters the average per-character emission margin. Terms already present in the model's general lexicon are not emitted, keeping this CandidateProvider focused on unknown entities. Accepted scores are `min(400, score_per_char * margin - edge_penalty)`, so length alone cannot dominate dictionary paths. Model features are indexed at load time, and a high-precision gate skips full Viterbi inference on text without a strong entity signal. Unicode whitespace and punctuation are hard boundaries; `·`, `-`, `‐`, `‑`, `&`, and `/` remain internal only when both neighbors are letters or digits. ASCII entities still require ASCII boundaries. Emitted tokens use `source=plugin`, and `flags` defaults to `4` so it does not overlap the HMM plugin's `1`/`2` values. The bundled release-safe model is trained from THUOCL (MIT), JD comments (Apache-2.0), and deterministic synthetic examples; its manifest reports dev F1 `0.793487` and test F1 `0.864987`. At runtime the two conservative gates (proposal gate plus `min_margin`) make this a precision instrument rather than a complete extractor: measured precision `0.9355`/`0.9204` with recall `0.1815`/`0.1946` (dev/test) against human span labels. Batch tokenization runs in parallel only when the plugin declares `thread_safe`, which this provider supports.
 
 Measure plugin overhead on a gzipped news JSONL corpus with interleaved rounds and a median threshold:
 

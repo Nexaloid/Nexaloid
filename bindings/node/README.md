@@ -47,7 +47,7 @@ The package exposes both plugin and model paths:
 ```js
 const {
   Tokenizer,
-  entityArtifactPath,
+  entityPluginConfig,
   entityPluginPath,
   hmmPluginConfig,
   hmmPluginPath
@@ -59,7 +59,8 @@ const hmm = new Tokenizer();
 hmm.loadPlugin(hmmPluginPath, hmmPluginConfig());
 
 const entity = new Tokenizer();
-entity.loadPlugin(entityPluginPath, JSON.stringify({ artifact: entityArtifactPath }));
+// Same reason: entityPluginConfig() reads the manifest and declares thread_safe (~1.26x).
+entity.loadPlugin(entityPluginPath, entityPluginConfig());
 ```
 
 ## Token Contract

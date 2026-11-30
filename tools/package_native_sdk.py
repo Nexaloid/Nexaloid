@@ -156,6 +156,7 @@ If `lib/` contains `nexaloid_plugin_hmm_lattice.*`, load it with `data/hmm/bmes_
 For score calibration, pass JSON such as `{{"artifact":"data/hmm/bmes_hmm_wordhub_lattice.nxhmm","hmm_score":-14.0,"lexicon_score":-5.0,"thread_safe":true}}`.
 Always prefer the JSON form over a bare path: `thread_safe` can only be declared in JSON, and a plugin loaded without it forces batch tokenization to stay serialized (measured ~1.45x slower on an 8-thread batch).
 Load `lib/nexaloid_plugin_entity_bmes.*` and pass `data/entity/entity_bmes_perceptron.nxbmes` as its config path.
+Prefer the JSON form `{{"artifact":"data/entity/entity_bmes_perceptron.nxbmes","score_per_char":3.0,"edge_penalty":10.0,"min_margin":35.0,"thread_safe":true}}`: `thread_safe` can only be declared in JSON, and without it batch tokenization stays serialized (measured ~1.26x on an 8-thread batch). The values are also published in the manifest `runtime` block.
 """,
     )
 
