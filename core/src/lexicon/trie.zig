@@ -52,7 +52,7 @@ pub const TempTrie = struct {
     }
 
     pub fn loadDat(self: *TempTrie, dat_nodes: []const DatNode, codepoints: []const u32, base: []const u32, check: []const u32, pos_ids: []const u16) !void {
-        try self.loadDatNodes(dat_nodes);
+        try self.loadDatNodes(dat_nodes, pos_ids);
         try self.dat_codepoints.appendSlice(self.allocator, codepoints);
         try self.dat_base.appendSlice(self.allocator, base);
         try self.dat_check.appendSlice(self.allocator, check);
@@ -161,10 +161,10 @@ pub const TempTrie = struct {
 
     fn materializeDatNodes(self: *TempTrie) !void {
         if (self.dat_nodes.len == 0 or self.nodes.items.len >= self.dat_nodes.len) return;
-        try self.loadDatNodes(self.dat_nodes);
+        try self.loadDatNodes(self.dat_nodes, self.dat_pos);
     }
 
-    fn loadDatNodes(self: *TempTrie, dat_nodes: []const DatNode) !void {
+    fn loadDatNodes(self: *TempTrie, dat_nodes: []const DatNode, pos_ids: []const u16) !void {
         for (self.nodes.items) |*node| node.children.deinit(self.allocator);
         self.nodes.clearRetainingCapacity();
         try self.nodes.ensureTotalCapacity(self.allocator, dat_nodes.len);
@@ -172,6 +172,7 @@ pub const TempTrie = struct {
             self.nodes.appendAssumeCapacity(.{
                 .word_id = node.word_id,
                 .score = node.score,
+                .pos_id = if (node.word_id != 0 and node.word_id - 1 < pos_ids.len) pos_ids[node.word_id - 1] else 0,
             });
         }
     }
