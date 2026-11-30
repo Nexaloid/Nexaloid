@@ -17,6 +17,10 @@ const candidate_provider_kind = 1;
 const artifact_magic = "NXHMM001";
 const header_len = 44;
 const default_hmm_score: f32 = -14.0;
+// Lexicon candidates are segmentation hints, not domain-word boosts. Keep them
+// above the per-character unknown fallback (-10) but below ordinary dictionary
+// words so they cannot split or outrank a longer base-dictionary entry.
+const default_lexicon_score: f32 = -5.0;
 const allocator = std.heap.c_allocator;
 
 const NxPluginInfo = extern struct {
@@ -45,6 +49,8 @@ const NxPluginCandidateCallback = *const fn (*const NxPluginCandidate, ?*anyopaq
 const Plugin = struct {
     model: *Model,
     hmm_score: f32,
+    lexicon_score: f32,
+    max_unknown_len: u32,
 };
 
 const Model = struct {
@@ -163,7 +169,12 @@ export fn nx_plugin_init(config_json: ?[*:0]const u8, out_plugin: *?*anyopaque) 
     errdefer releaseModel(model);
 
     const plugin = allocator.create(Plugin) catch return 1;
-    plugin.* = .{ .model = model, .hmm_score = config.hmm_score };
+    plugin.* = .{
+        .model = model,
+        .hmm_score = config.hmm_score,
+        .lexicon_score = config.lexicon_score,
+        .max_unknown_len = config.max_unknown_len orelse model.max_unknown_len,
+    };
     out_plugin.* = @ptrCast(plugin);
     return 0;
 }
@@ -196,7 +207,7 @@ export fn nx_plugin_provide_candidates(
     const in_data = input orelse return 1;
     const cb = callback orelse return 1;
     const text = in_data.text[0..in_data.text_len];
-    provideLexiconCandidates(plugin.model, text, in_data.char_len, cb, user_data);
+    provideLexiconCandidates(plugin, text, in_data.char_len, cb, user_data);
     provideHmmCandidates(plugin, text, cb, user_data) catch return 1;
     return 0;
 }
@@ -205,6 +216,8 @@ const Config = struct {
     artifact_path: [*:0]const u8,
     owned_artifact_path: ?[:0]u8 = null,
     hmm_score: f32,
+    lexicon_score: f32 = default_lexicon_score,
+    max_unknown_len: ?u32 = null,
 };
 
 fn parseConfig(config_z: [*:0]const u8) !Config {
@@ -219,10 +232,18 @@ fn parseConfig(config_z: [*:0]const u8) !Config {
     const object = parsed.value.object;
     const artifact = (object.get("artifact") orelse return error.BadConfig).string;
     const artifact_z = try allocator.dupeZ(u8, artifact);
+    var max_unknown_len: ?u32 = null;
+    if (object.get("max_unknown_len")) |value| {
+        const raw = numberValue(value) orelse return error.BadConfig;
+        if (raw < 1 or raw > 64) return error.BadConfig;
+        max_unknown_len = @intFromFloat(raw);
+    }
     return .{
         .artifact_path = artifact_z,
         .owned_artifact_path = artifact_z,
         .hmm_score = if (object.get("hmm_score")) |value| @floatCast(numberValue(value) orelse default_hmm_score) else default_hmm_score,
+        .lexicon_score = if (object.get("lexicon_score")) |value| @floatCast(numberValue(value) orelse default_lexicon_score) else default_lexicon_score,
+        .max_unknown_len = max_unknown_len,
     };
 }
 
@@ -390,7 +411,8 @@ fn buildLexiconTrie(trie: *LexiconTrie, blob: []const u8, expected_count: u32) !
     if (count != expected_count) return error.BadArtifact;
 }
 
-fn provideLexiconCandidates(model: *Model, text: []const u8, char_len: u32, cb: NxPluginCandidateCallback, user_data: ?*anyopaque) void {
+fn provideLexiconCandidates(plugin: *Plugin, text: []const u8, char_len: u32, cb: NxPluginCandidateCallback, user_data: ?*anyopaque) void {
+    const model = plugin.model;
     if (model.lexicon.nodes.items.len == 0) return;
     var byte_start: usize = 0;
     var start_char: u32 = 0;
@@ -415,7 +437,7 @@ fn provideLexiconCandidates(model: *Model, text: []const u8, char_len: u32, cb: 
                     var candidate = NxPluginCandidate{
                         .start_char = start_char,
                         .end_char = end_char,
-                        .score = 60.0 * @as(f32, @floatFromInt(len)) - 20.0,
+                        .score = plugin.lexicon_score,
                         .source = 0,
                         .flags = 1,
                     };
@@ -508,19 +530,21 @@ fn decodeHmmRun(
     while (i < n) : (i += 1) {
         switch (states[i]) {
             .B => word_start = start + i,
-            .E => try emitHmmCandidate(word_start, start + i + 1, plugin.hmm_score, cb, user_data),
+            .E => try emitHmmCandidate(plugin, word_start, start + i + 1, cb, user_data),
             .S => word_start = start + i + 1,
             .M => {},
         }
     }
 }
 
-fn emitHmmCandidate(start: usize, end: usize, score: f32, cb: NxPluginCandidateCallback, user_data: ?*anyopaque) !void {
+fn emitHmmCandidate(plugin: *Plugin, start: usize, end: usize, cb: NxPluginCandidateCallback, user_data: ?*anyopaque) !void {
     if (end <= start + 1) return;
+    const len = end - start;
+    if (len > plugin.max_unknown_len) return;
     var candidate = NxPluginCandidate{
         .start_char = @intCast(start),
         .end_char = @intCast(end),
-        .score = score,
+        .score = plugin.hmm_score,
         .source = 0,
         .flags = 2,
     };
