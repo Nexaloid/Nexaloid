@@ -300,7 +300,7 @@ The core is a single Zig library, `libnexaloid`. All language bindings call the 
 |---------|-------------|
 | Base dictionary | About 585k words, double-array trie; can be memory-mapped on Windows |
 | User dictionary | Runtime overlay trie, supports TSV or binary NXDICT |
-| Domain overlay | Loaded through `NxConfig.user_dict_path` and handled by the same overlay path |
+| Domain dictionary | Dedicated trie via `NxConfig.domain_dict_path`; tokens report `domain_dict` provenance |
 | NXDICT binary | Compact packed trie, about 75 MiB, fast loading, mmap-capable |
 
 ### Performance

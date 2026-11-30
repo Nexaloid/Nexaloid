@@ -300,7 +300,7 @@ UTF-8 text
 |------|------|
 | 基础词典 | 约 58.5 万词，双数组 trie；Windows 上可 mmap |
 | 用户词典 | 运行时 overlay trie，支持 TSV 或二进制 NXDICT |
-| 领域 overlay | 通过 `NxConfig.user_dict_path` 加载，走同一 overlay 路径 |
+| 领域词典 | 通过 `NxConfig.domain_dict_path` 加载到独立 trie，token 来源为 `domain_dict` |
 | NXDICT 二进制 | 紧凑 packed trie，约 75 MiB，加载快、可 mmap |
 
 ### 性能

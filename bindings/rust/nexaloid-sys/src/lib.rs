@@ -174,7 +174,8 @@ pub struct NxConfig {
     pub enable_normalization: u32,
     pub enable_plugins: u32,
     pub preserve_whitespace: u32,
-    pub reserved: [u32; 7],
+    pub reserved: [u32; 5],
+    pub domain_dict_path: *const c_char,
 }
 
 impl Default for NxConfig {
@@ -186,7 +187,8 @@ impl Default for NxConfig {
             enable_normalization: 0,
             enable_plugins: 0,
             preserve_whitespace: 0,
-            reserved: [0; 7],
+            reserved: [0; 5],
+            domain_dict_path: std::ptr::null(),
         }
     }
 }
