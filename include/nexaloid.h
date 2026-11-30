@@ -73,7 +73,10 @@ typedef struct {
     /* Preserve pure whitespace tokens in accurate/full modes. Default 0 keeps search/RAG-friendly filtering. */
     uint32_t preserve_whitespace;
     /* ABI extension slots; consume these before changing struct size. */
-    uint32_t reserved[7];
+    uint32_t reserved[5];
+    /* Optional domain dictionary path; entries are emitted as NX_SOURCE_DOMAIN_DICT.
+       Kept at the tail so the legacy struct size and field offsets stay stable. */
+    const char *domain_dict_path;
 } NxConfig;
 
 /* Output token. Both byte and char offsets are kept to preserve exact source slicing. */
@@ -86,7 +89,7 @@ typedef struct {
     uint32_t end_char;
     /* Dictionary word id; rule and unknown tokens may use 0. */
     uint32_t word_id;
-    /* POS id. v0.1 keeps the field but does not resolve POS tags yet. */
+    /* Stable POS tag id; 0 means unknown. Resolve with nx_pos_tag_name. */
     uint16_t pos_id;
     /* NxSource value describing where the token came from. */
     uint16_t source;
@@ -115,6 +118,10 @@ typedef void (*NxBatchTokenCallback)(
 
 /* Return the native runtime semantic version. The static string must not be freed. */
 const char *nx_runtime_version(void);
+
+/* Return the stable POS tag name for a token's pos_id, or NULL when unknown.
+   The static string must not be freed. */
+const char *nx_pos_tag_name(uint16_t pos_id);
 
 /* Create an engine. On success, callers must release it with nx_engine_free.
    Configuration strings are borrowed only for this call. */
