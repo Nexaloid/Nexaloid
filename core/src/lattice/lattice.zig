@@ -30,9 +30,12 @@ pub const Lattice = struct {
         std.debug.assert(edge.end_char <= self.char_len);
         try self.ensureBuckets();
         if (edge.source == .plugin) {
-            // A plugin may not replace an explicit dictionary word with the same
-            // span: the text is identical, only provenance and score would change.
-            if (self.dictionaryHasSameSpan(edge.start_char, edge.end_char)) return;
+            // A plugin may only take over a same-span dictionary word when it
+            // scores higher: entity annotation needs this, while segmentation
+            // hints must not re-label ordinary dictionary words.
+            if (self.dictionarySameSpanScore(edge.start_char, edge.end_char)) |base_score| {
+                if (edge.score <= base_score) return;
+            }
             // A plugin may not cut through or sit inside a multi-character base
             // word. Longer plugin spans that fully contain base words are still
             // allowed (entities frequently include known sub-words).
@@ -43,16 +46,18 @@ pub const Lattice = struct {
         try self.buckets[edge.start_char].append(self.allocator, edge);
     }
 
-    fn dictionaryHasSameSpan(self: *const Lattice, start_char: u32, end_char: u32) bool {
-        if (start_char >= self.buckets.len) return false;
+    fn dictionarySameSpanScore(self: *const Lattice, start_char: u32, end_char: u32) ?f32 {
+        if (start_char >= self.buckets.len) return null;
+        var best: ?f32 = null;
         for (self.buckets[start_char].items) |edge| {
             if (edge.end_char != end_char) continue;
             // User-dict spans keep the documented "same span is allowed" rule so a
-            // plugin can still annotate an explicit domain word; base-dict words
-            // always keep their provenance.
-            if (edge.source == .base_dict or edge.source == .domain_dict) return true;
+            // plugin can still annotate an explicit domain word; base/domain words
+            // keep their provenance unless the plugin scores higher.
+            if (edge.source != .base_dict and edge.source != .domain_dict) continue;
+            if (best == null or edge.score > best.?) best = edge.score;
         }
-        return false;
+        return best;
     }
 
     fn pluginSplitsBaseWord(self: *const Lattice, plugin_edge: types.NxEdge) bool {
@@ -421,7 +426,7 @@ test "base dictionary wins over a plugin edge with the same span" {
         .start_byte = 0,
         .end_byte = 6,
         .word_id = 0,
-        .score = 100.0,
+        .score = -20.0,
         .pos_id = 0,
         .source = .plugin,
     });
@@ -442,6 +447,36 @@ test "base dictionary wins over a plugin edge with the same span" {
     try std.testing.expectEqual(@as(u32, 7), lattice.edges.items[0].word_id);
     try std.testing.expectEqual(types.NxSource.plugin, lattice.edges.items[1].source);
     try std.testing.expectEqual(@as(u32, 4), lattice.edges.items[1].end_char);
+}
+
+test "higher-score plugin annotates a base word with the same span" {
+    var lattice = Lattice.init(std.testing.allocator, 4);
+    defer lattice.deinit();
+
+    try lattice.addEdge(.{
+        .start_char = 0,
+        .end_char = 2,
+        .start_byte = 0,
+        .end_byte = 6,
+        .word_id = 7,
+        .score = -13.5,
+        .pos_id = 0,
+        .source = .base_dict,
+    });
+    try lattice.addEdge(.{
+        .start_char = 0,
+        .end_char = 2,
+        .start_byte = 0,
+        .end_byte = 6,
+        .word_id = 0,
+        .score = 300.0,
+        .pos_id = 0,
+        .source = .plugin,
+    });
+
+    try std.testing.expectEqual(@as(usize, 2), lattice.edgeCount());
+    try std.testing.expectEqual(types.NxSource.plugin, lattice.edges.items[1].source);
+    try std.testing.expectEqual(@as(f32, 300.0), lattice.edges.items[1].score);
 }
 
 test "plugin edge may not split or sit inside a base word" {
