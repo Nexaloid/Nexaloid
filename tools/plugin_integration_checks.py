@@ -81,6 +81,56 @@ def build_hmm_plugin(out_path: Path) -> None:
     )
 
 
+def build_lib_plugin(source: Path, out_path: Path) -> None:
+    subprocess.run(
+        [
+            "zig",
+            "build-lib",
+            "-O",
+            "ReleaseFast",
+            "-mcpu",
+            "baseline",
+            "-dynamic",
+            "-lc",
+            f"-femit-bin={out_path}",
+            str(source),
+        ],
+        check=True,
+    )
+
+
+def assert_token_hooks(tmp_path: Path) -> None:
+    edge_path = tmp_path / "test_edge_scorer_plugin.dll"
+    filter_path = tmp_path / "test_token_filter_plugin.dll"
+    expander_path = tmp_path / "test_token_expander_plugin.dll"
+    build_lib_plugin(ROOT / "tools" / "test_edge_scorer_plugin.zig", edge_path)
+    build_lib_plugin(ROOT / "tools" / "test_token_filter_plugin.zig", filter_path)
+    build_lib_plugin(ROOT / "tools" / "test_token_expander_plugin.zig", expander_path)
+
+    tsv = tmp_path / "edges.tsv"
+    tsv.write_text("A\t5\nB\t5\nAB\t10\n", encoding="utf-8")
+    tokenizer = Tokenizer(dict_path=tsv)
+    try:
+        tokenizer.load_plugin(edge_path)
+        assert [token.text for token in tokenizer.tokenize("AB")] == ["A", "B"]
+    finally:
+        tokenizer.close()
+
+    tokenizer = Tokenizer()
+    try:
+        tokenizer.load_plugin(filter_path)
+        assert [token.text for token in tokenizer.tokenize("文档秒")] == ["文档"]
+    finally:
+        tokenizer.close()
+
+    tokenizer = Tokenizer()
+    try:
+        tokenizer.load_plugin(expander_path)
+        assert [token.text for token in tokenizer.tokenize("文档")] == ["文", "档"]
+    finally:
+        tokenizer.close()
+
+
 def build_entity_plugin(out_path: Path) -> None:
     subprocess.run(
         [
@@ -286,6 +336,8 @@ def main() -> int:
             assert_plugin_tokenizer(tokenizer)
         finally:
             tokenizer.close()
+
+        assert_token_hooks(tmp_path)
 
         hmm_plugin_path = tmp_path / hmm_plugin_name()
         build_hmm_plugin(hmm_plugin_path)

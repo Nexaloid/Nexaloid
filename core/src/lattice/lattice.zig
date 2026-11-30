@@ -93,6 +93,18 @@ pub const Lattice = struct {
         for (self.buckets[start_char].items) |edge| try emit(ctx, edge);
     }
 
+    /// Refresh per-start buckets after plugin edge scoring.
+    pub fn rebuildBuckets(self: *Lattice) !void {
+        try self.ensureBuckets();
+        for (self.buckets) |*bucket| {
+            bucket.deinit(self.allocator);
+            bucket.* = .empty;
+        }
+        for (self.edges.items) |edge| {
+            try self.buckets[edge.start_char].append(self.allocator, edge);
+        }
+    }
+
     fn ensureBuckets(self: *Lattice) !void {
         if (self.buckets.len != 0) return;
         self.buckets = try self.allocator.alloc(std.ArrayListUnmanaged(types.NxEdge), self.char_len);

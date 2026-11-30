@@ -8,13 +8,15 @@
 extern "C" {
 #endif
 
-/* Plugin ABI version declares the input layout; hosts reject unsupported versions. */
-#define NX_PLUGIN_ABI_VERSION 2
+/* Plugin ABI version declares the input layout; hosts reject unsupported versions.
+   v3 adds edge-scoring and token-level hooks on top of the v2 input layout. */
+#define NX_PLUGIN_ABI_VERSION 3
 
 /* Opaque plugin instance. Its lifecycle is owned by plugin init/free functions. */
 typedef struct NxPlugin NxPlugin;
 
-/* Plugin kinds. v0.2 starts with candidate, edge scoring, and token filtering. */
+/* Plugin kinds. ABI v3 implements candidate providers, edge scorers, token
+   filters, and token expanders; boundary/entity/POS/normalizer hooks remain reserved. */
 typedef enum {
     NX_PLUGIN_CANDIDATE_PROVIDER = 1,
     NX_PLUGIN_BOUNDARY_SCORER = 2,
@@ -68,6 +70,50 @@ typedef struct {
    after nx_plugin_provide_candidates returns. */
 typedef void (*NxPluginCandidateCallback)(
     const NxPluginCandidate *candidate,
+    void *user_data
+);
+
+/* ABI v3 edge/token view. Character offsets always refer to the original text;
+   score/source/flags are mutable for edge scoring, read-only elsewhere. */
+typedef struct {
+    uint32_t start_char;
+    uint32_t end_char;
+    float score;
+    uint16_t source;
+    uint16_t flags;
+} NxPluginEdge;
+
+/* Edge scorer: adjust scores in place. Spans must not change; return 0 on success. */
+typedef int (*NxPluginScoreEdgesFn)(
+    NxPlugin *plugin,
+    const NxPluginInput *input,
+    NxPluginEdge *edges,
+    size_t count
+);
+
+/* Token filter: write 1 to keep a token or 0 to drop it. */
+typedef int (*NxPluginFilterTokensFn)(
+    NxPlugin *plugin,
+    const NxPluginInput *input,
+    const NxPluginEdge *tokens,
+    size_t count,
+    uint8_t *keep
+);
+
+/* Token expander: emit replacements for tokens[token_index]. A token with no
+   callback keeps its original edge. Replacement spans must stay inside the
+   original token's span. */
+typedef void (*NxPluginExpansionCallback)(
+    size_t token_index,
+    const NxPluginEdge *replacement,
+    void *user_data
+);
+typedef int (*NxPluginExpandTokensFn)(
+    NxPlugin *plugin,
+    const NxPluginInput *input,
+    const NxPluginEdge *tokens,
+    size_t count,
+    NxPluginExpansionCallback callback,
     void *user_data
 );
 

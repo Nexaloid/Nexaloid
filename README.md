@@ -322,16 +322,16 @@ All bindings call the same core engine. With the same input and dictionary, toke
 
 | Hook kind | ID | Description | Status |
 |-----------|----|-------------|--------|
-| Candidate Provider | 1 | Inject extra candidate edges into the lattice | Implemented |
+| Candidate Provider | 1 | Inject extra candidate edges into the lattice | Implemented (ABI v2+) |
 | Boundary Scorer | 2 | Adjust boundary weights | Reserved |
-| Edge Scorer | 3 | Adjust edge weights | Reserved |
-| Token Filter | 4 | Filter tokens | Reserved |
-| Token Expander | 5 | Expand tokens | Reserved |
+| Edge Scorer | 3 | Adjust edge scores before decoding | Implemented (ABI v3) |
+| Token Filter | 4 | Drop final tokens | Implemented (ABI v3) |
+| Token Expander | 5 | Replace a final token with sub-spans | Implemented (ABI v3) |
 | POS Tagger | 6 | Part-of-speech tagging | Reserved |
 | Entity Recognizer | 7 | Entity recognition | Reserved |
 | Normalizer | 8 | Text normalization | Reserved |
 
-Plugins are loaded through `nx_load_plugin`. ABI v2 gives CandidateProviders the scanner's codepoints, offsets, character classes, and flags, avoiding a second UTF-8 scan; the core loader remains compatible with ABI v1 providers. Plugins write candidates into the lattice using character offsets, and the core maps those offsets back to byte offsets before Viterbi decoding. A plugin candidate cannot replace a base-dictionary word with the same span, may not cut through or sit inside a multi-character base word, and may not overlap a loaded user-dictionary span unless both edges have the same span; longer spans that fully contain base words (entity superspans) are still accepted.
+Plugins are loaded through `nx_load_plugin`. ABI v2 gives CandidateProviders the scanner's codepoints, offsets, character classes, and flags, avoiding a second UTF-8 scan; ABI v3 adds edge scoring plus token filter/expander callbacks, and the loader remains compatible with ABI v1/v2 providers. Hook plugins are separate libraries: a candidate provider cannot also register as a filter. Edge scorers adjust scores in place before Viterbi; filters receive the decoded path and a keep bitmap; expanders replace a token with sub-spans inside its original range. Plugins write candidates into the lattice using character offsets, and the core maps those offsets back to byte offsets before Viterbi decoding. A plugin candidate cannot replace a base-dictionary word with the same span, may not cut through or sit inside a multi-character base word, and may not overlap a loaded user-dictionary span unless both edges have the same span; longer spans that fully contain base words (entity superspans) are still accepted.
 
 Batch tokenization stays serialized when any loaded plugin is present unless **every** plugin is declared thread-safe in its config:
 

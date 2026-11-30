@@ -408,9 +408,19 @@ fn toAbiToken(edge: types.NxEdge, byte_base: u32, char_base: u32) NxToken {
     };
 }
 
+const TokenizeHookCtx = struct {
+    engine: *NxEngine,
+    text: []const u8,
+};
+
 fn tokenizeWithPlugins(engine: *NxEngine, bytes: []const u8, mode: tokenizer_mod.Mode) !std.ArrayListUnmanaged(types.NxEdge) {
     if (engine.plugins.items.len == 0) return engine.tokenizer.tokenizeMode(bytes, mode);
-    return engine.tokenizer.tokenizeModeWithCandidates(bytes, mode, engine, struct {
+    var ctx = TokenizeHookCtx{ .engine = engine, .text = bytes };
+    return engine.tokenizer.tokenizeModeWithHooks(bytes, mode, .{
+        .ctx = &ctx,
+        .after_candidates = afterPluginCandidates,
+        .after_decode = afterPluginDecode,
+    }, engine, struct {
         fn add(
             ptr: *NxEngine,
             alloc: std.mem.Allocator,
@@ -423,6 +433,29 @@ fn tokenizeWithPlugins(engine: *NxEngine, bytes: []const u8, mode: tokenizer_mod
             }
         }
     }.add);
+}
+
+fn afterPluginCandidates(ctx_ptr: ?*anyopaque, lattice: *@import("lattice/lattice.zig").Lattice, chars: []const types.NxChar) !void {
+    const ctx: *TokenizeHookCtx = @ptrCast(@alignCast(ctx_ptr orelse return));
+    var scored = false;
+    for (ctx.engine.plugins.items) |*plugin| {
+        if (plugin.kind != 3) continue;
+        try plugin.scoreEdges(ctx.text, chars, lattice.edges.items);
+        scored = true;
+    }
+    if (scored) try lattice.rebuildBuckets();
+}
+
+fn afterPluginDecode(ctx_ptr: ?*anyopaque, path: *std.ArrayListUnmanaged(types.NxEdge), chars: []const types.NxChar) !void {
+    const ctx: *TokenizeHookCtx = @ptrCast(@alignCast(ctx_ptr orelse return));
+    for (ctx.engine.plugins.items) |*plugin| {
+        if (plugin.kind != 4) continue;
+        try plugin.filterTokens(ctx.text, chars, path);
+    }
+    for (ctx.engine.plugins.items) |*plugin| {
+        if (plugin.kind != 5) continue;
+        try plugin.expandTokens(ctx.text, chars, path);
+    }
 }
 
 const Segment = struct {

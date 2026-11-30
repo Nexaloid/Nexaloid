@@ -94,7 +94,17 @@ pub const Tokenizer = struct {
         }.add);
     }
 
+    pub const Hooks = struct {
+        ctx: ?*anyopaque = null,
+        after_candidates: ?*const fn (?*anyopaque, *lattice_mod.Lattice, []const types.NxChar) anyerror!void = null,
+        after_decode: ?*const fn (?*anyopaque, *std.ArrayListUnmanaged(types.NxEdge), []const types.NxChar) anyerror!void = null,
+    };
+
     pub fn tokenizeModeWithCandidates(self: *const Tokenizer, text: []const u8, mode: Mode, candidate_ctx: anytype, comptime addCandidates: anytype) !std.ArrayListUnmanaged(types.NxEdge) {
+        return self.tokenizeModeWithHooks(text, mode, .{}, candidate_ctx, addCandidates);
+    }
+
+    pub fn tokenizeModeWithHooks(self: *const Tokenizer, text: []const u8, mode: Mode, hooks: Hooks, candidate_ctx: anytype, comptime addCandidates: anytype) !std.ArrayListUnmanaged(types.NxEdge) {
         const ScanCtx = struct {
             allocator: std.mem.Allocator,
             chars: std.ArrayListUnmanaged(types.NxChar) = .empty,
@@ -113,11 +123,13 @@ pub const Tokenizer = struct {
         var lattice = try lattice_mod.buildCandidates(self.allocator, scan_ctx.chars.items, &self.trie, &self.user_trie, &self.domain_trie, &self.rule_config, &self.custom_rules);
         defer lattice.deinit();
         try addCandidates(candidate_ctx, self.allocator, text, scan_ctx.chars.items, &lattice);
+        if (hooks.after_candidates) |hook| try hook(hooks.ctx, &lattice, scan_ctx.chars.items);
         try lattice_mod.addUnknownFallback(&lattice, scan_ctx.chars.items);
         // Accurate mode chooses the globally best path, with whitespace retention controlled by config.
         var path = try decoder.decode(self.allocator, &lattice);
         defer path.deinit(self.allocator);
         try ensureCompletePath(path.items, @intCast(scan_ctx.chars.items.len));
+        if (hooks.after_decode) |hook| try hook(hooks.ctx, &path, scan_ctx.chars.items);
         if (mode == .recall_search) return recallSearchTokens(self.allocator, &lattice, path.items, scan_ctx.chars.items);
         if (mode == .search) return searchTokens(self.allocator, path.items, scan_ctx.chars.items);
         if (self.preserve_whitespace) return cloneEdges(self.allocator, path.items);

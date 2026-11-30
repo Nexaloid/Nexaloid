@@ -324,14 +324,14 @@ UTF-8 text
 |-----------|----|------|------|
 | Candidate Provider | 1 | 向 lattice 注入额外候选边 | ✅ 已实现 |
 | Boundary Scorer | 2 | 调整边界权重 | ❌ 预留 |
-| Edge Scorer | 3 | 调整边权重 | ❌ 预留 |
-| Token Filter | 4 | 过滤 token | ❌ 预留 |
-| Token Expander | 5 | 扩展 token | ❌ 预留 |
+| Edge Scorer | 3 | 解码前调整边分数 | ✅ 已实现（ABI v3） |
+| Token Filter | 4 | 过滤最终 token | ✅ 已实现（ABI v3） |
+| Token Expander | 5 | 将 token 替换为子 Span | ✅ 已实现（ABI v3） |
 | POS Tagger | 6 | 词性标注 | ❌ 预留 |
 | Entity Recognizer | 7 | 实体识别 | ❌ 预留 |
 | Normalizer | 8 | 文本归一化 | ❌ 预留 |
 
-插件通过 `nx_load_plugin` 加载。ABI v2 会把 Scanner 已生成的码点、偏移、字符类别和 flags 直接交给 CandidateProvider，避免插件再次扫描 UTF-8；核心加载器继续兼容 ABI v1。插件以字符偏移形式向 lattice 写入候选，核心会在 Viterbi 解码前映射回字节偏移。插件候选不能替换同 Span 的基础词典词，不能切穿或落在多字基础词内部；与用户词 Span 重叠时，除非两者完全相同，否则也会被拒绝。完整包含基础词的长 Span（实体超 Span）仍然允许。
+插件通过 `nx_load_plugin` 加载。ABI v2 会把 Scanner 已生成的码点、偏移、字符类别和 flags 直接交给 CandidateProvider，避免插件再次扫描 UTF-8；ABI v3 增加边打分与 token 过滤/扩展回调，加载器继续兼容 ABI v1/v2。Hook 插件是独立动态库：CandidateProvider 不能同时注册为过滤器。插件以字符偏移形式向 lattice 写入候选，核心会在 Viterbi 解码前映射回字节偏移。插件候选不能替换同 Span 的基础词典词，不能切穿或落在多字基础词内部；与用户词 Span 重叠时，除非两者完全相同，否则也会被拒绝。完整包含基础词的长 Span（实体超 Span）仍然允许。
 
 只要加载了插件，批量分词默认串行；除非**所有**插件都在配置里声明线程安全：
 
