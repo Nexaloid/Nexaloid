@@ -81,6 +81,15 @@ def build_hmm_plugin(out_path: Path) -> None:
     )
 
 
+def test_hmm_plugin() -> None:
+    # The provider is not part of `zig build test` (it is a standalone build-lib
+    # target), so its own unit tests have to be invoked explicitly or they never run.
+    subprocess.run(
+        ["zig", "test", "-lc", str(ROOT / "tools" / "hmm_lattice_plugin.zig")],
+        check=True,
+    )
+
+
 def build_lib_plugin(source: Path, out_path: Path) -> None:
     subprocess.run(
         [
@@ -340,6 +349,7 @@ def main() -> int:
         assert_token_hooks(tmp_path)
 
         hmm_plugin_path = tmp_path / hmm_plugin_name()
+        test_hmm_plugin()
         build_hmm_plugin(hmm_plugin_path)
         assert_hmm_plugin_tokenizer(hmm_plugin_path)
 
