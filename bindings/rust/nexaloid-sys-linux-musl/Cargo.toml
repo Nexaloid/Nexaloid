@@ -1,6 +1,6 @@
 [package]
 name = "nexaloid-sys-linux-musl"
-version = "0.1.35"
+version = "0.1.36"
 edition = "2021"
 description = "Linux musl native library for nexaloid-sys"
 license = "Apache-2.0"
