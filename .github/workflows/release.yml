@@ -65,7 +65,9 @@ jobs:
       matrix:
         python: ["3.9", "3.10", "3.11", "3.12", "3.13"]
         target: &release-targets
-          - os: ubuntu-latest
+          # Python 3.9 is no longer provided for ubuntu-26.04 runners; keep the
+          # x64 Linux wheel matrix on 24.04 so all supported versions build.
+          - os: ubuntu-24.04
             platform: linux-x64
             pyplat: ""
             zig_target: x86_64-linux-gnu
