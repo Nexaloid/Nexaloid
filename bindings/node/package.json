@@ -1,6 +1,6 @@
 {
   "name": "@nexaloid/nexaloid",
-  "version": "0.0.0-dev.0",
+  "version": "0.1.35",
   "description": "Chinese tokenizer runtime",
   "license": "Apache-2.0",
   "repository": {

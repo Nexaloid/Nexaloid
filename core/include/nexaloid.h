@@ -64,8 +64,6 @@ typedef struct {
     const char *dict_path;
     /* User dictionary path, loaded as an overlay into the native trie. */
     const char *user_dict_path;
-    /* Optional domain dictionary path; entries are emitted as NX_SOURCE_DOMAIN_DICT. */
-    const char *domain_dict_path;
     /* Reserved switch; HMM is not implemented yet. */
     uint32_t enable_hmm;
     /* Reserved switch for future core normalization. */
@@ -75,7 +73,10 @@ typedef struct {
     /* Preserve pure whitespace tokens in accurate/full modes. Default 0 keeps search/RAG-friendly filtering. */
     uint32_t preserve_whitespace;
     /* ABI extension slots; consume these before changing struct size. */
-    uint32_t reserved[7];
+    uint32_t reserved[5];
+    /* Optional domain dictionary path; entries are emitted as NX_SOURCE_DOMAIN_DICT.
+       Kept at the tail so the legacy struct size and field offsets stay stable. */
+    const char *domain_dict_path;
 } NxConfig;
 
 /* Output token. Both byte and char offsets are kept to preserve exact source slicing. */

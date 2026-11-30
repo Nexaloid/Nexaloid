@@ -19,7 +19,7 @@ const trie_mod = @import("lexicon/trie.zig");
 const allocator = std.heap.c_allocator;
 const dict_magic_v4 = "NXDICT1\x00";
 const dict_magic_v5 = "NXDICT2\x00";
-const runtime_version = "0.0.0-dev.0";
+const runtime_version = "0.1.35";
 
 const NxStatus = enum(c_int) {
     ok = 0,
@@ -41,12 +41,12 @@ const NxMode = enum(c_int) {
 const NxConfig = extern struct {
     dict_path: ?[*:0]const u8,
     user_dict_path: ?[*:0]const u8,
-    domain_dict_path: ?[*:0]const u8,
     enable_hmm: u32,
     enable_normalization: u32,
     enable_plugins: u32,
     preserve_whitespace: u32,
-    reserved: [7]u32,
+    reserved: [5]u32,
+    domain_dict_path: ?[*:0]const u8,
 };
 
 const NxToken = extern struct {

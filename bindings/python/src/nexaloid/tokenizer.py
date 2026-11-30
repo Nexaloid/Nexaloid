@@ -26,12 +26,12 @@ class _NxConfig(ctypes.Structure):
     _fields_ = [
         ("dict_path", ctypes.c_char_p),
         ("user_dict_path", ctypes.c_char_p),
-        ("domain_dict_path", ctypes.c_char_p),
         ("enable_hmm", ctypes.c_uint32),
         ("enable_normalization", ctypes.c_uint32),
         ("enable_plugins", ctypes.c_uint32),
         ("preserve_whitespace", ctypes.c_uint32),
-        ("reserved", ctypes.c_uint32 * 7),
+        ("reserved", ctypes.c_uint32 * 5),
+        ("domain_dict_path", ctypes.c_char_p),
     ]
 
 
