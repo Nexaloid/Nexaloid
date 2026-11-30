@@ -224,6 +224,17 @@ export fn nx_plugin_get_info(plugin_ptr: ?*anyopaque, out_info: ?*NxPluginInfo) 
     return 0;
 }
 
+// Static defaults for the provider's tunable keys, so callers can discover them instead of
+// reading a README. max_unknown_len falls back to the artifact header at runtime, and the
+// artifact path and thread_safe are host-supplied, so they are absent here.
+const default_config_json =
+    "{\"hmm_score\":-14.0,\"lexicon_score\":-5.0}";
+
+export fn nx_plugin_default_config_json(out_json: *?[*:0]const u8) c_int {
+    out_json.* = default_config_json;
+    return 0;
+}
+
 export fn nx_plugin_provide_candidates(
     plugin_ptr: ?*anyopaque,
     input: ?*const NxPluginInput,

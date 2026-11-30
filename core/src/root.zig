@@ -7,6 +7,7 @@ pub const rule_matcher = @import("matcher/rule_matcher.zig");
 pub const lattice = @import("lattice/lattice.zig");
 pub const decoder = @import("decoder/viterbi.zig");
 pub const plugin = @import("plugin/loader.zig");
+pub const bundle = @import("plugin/bundle.zig");
 pub const tokenizer = @import("tokenizer.zig");
 pub const ffi = @import("nexaloid_ffi.zig");
 
@@ -20,6 +21,7 @@ test {
     _ = lattice;
     _ = decoder;
     _ = plugin;
+    _ = bundle;
     _ = tokenizer;
     _ = ffi;
 }
