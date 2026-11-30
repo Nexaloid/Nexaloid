@@ -99,7 +99,7 @@ The optional HMM CandidateProvider plugin source is bundled at `plugins/hmm_latt
 The entity CandidateProvider plugin source is bundled at `plugins/entity_bmes_plugin.zig`.
 Matching release assets include prebuilt `lib/nexaloid_plugin_hmm_lattice.*` and
 `lib/nexaloid_plugin_entity_bmes.*` libraries when available.
-Use the artifact path directly as plugin config, or pass JSON like `{{"artifact":"data/hmm/bmes_hmm_wordhub_lattice.nxhmm","hmm_score":-14.0}}` to calibrate HMM candidate weight.
+Prefer JSON over a bare artifact path, for example `{{"artifact":"data/hmm/bmes_hmm_wordhub_lattice.nxhmm","hmm_score":-14.0,"lexicon_score":-5.0,"thread_safe":true}}`: it calibrates the HMM candidate weight and, unlike a bare path, can declare `thread_safe`, without which batch tokenization stays serialized.
 The release-safe entity model is bundled at `data/entity/entity_bmes_perceptron.nxbmes`.
 """,
     )

@@ -370,13 +370,17 @@ console.log(hmmManifest().quality.lattice_heldout.token_f1);
 println!("{}", nexaloid::bundled_hmm_artifact_path().display());
 ```
 
-HMM 插件配置示例（接受 artifact 路径或 JSON）：
+HMM 插件配置示例（接受 artifact 路径或 JSON）。请传 JSON——裸路径无法携带 `thread_safe`，会让批量分词退回串行：
 
 ```json
-{"artifact":"data/hmm/bmes_hmm_wordhub_lattice.nxhmm","hmm_score":-14.0}
+{"artifact":"data/hmm/bmes_hmm_wordhub_lattice.nxhmm","hmm_score":-14.0,"lexicon_score":-5.0,"thread_safe":true}
 ```
 
+Python 与 Node 绑定会代为生成该配置（`hmm_plugin_config()` / `hmmPluginConfig()`），并从 `manifest["runtime"]` 读取 `hmm_score` 与 `lexicon_score`，使发布二进制与绑定不会各说各话。`NexaloidHMM` 的 `check_nxhmm.py` 会把这块 manifest 与插件编译期默认值逐项比对。
+
 `hmm_score` 是经验权重，直接作为候选边分数参与 Viterbi 解码（与规则分数、词典 log-probability 直接相加），用于控制未知词合并强度。默认值 -14.0 经过人工风险用例、WordHub 用例及结构化 token 探针审计（`tools/hmm_score_audit.py`），在召回与切分精度间取得平衡。
+
+运行时指标请看 `manifest["runtime_plugin_baseline"]`，不是 `manifest["quality"]`：后者评的是比发布版更强的 Python 词典 lattice 解码器，且 WordHub heldout 与产物自带词典重叠 98.3%，HMM 解码通道在该集合上净增益为 0。详见 `NexaloidHMM/README.md`。
 
 另外两个参数控制候选卫生：
 

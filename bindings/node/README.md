@@ -49,12 +49,14 @@ const {
   Tokenizer,
   entityArtifactPath,
   entityPluginPath,
-  hmmArtifactPath,
+  hmmPluginConfig,
   hmmPluginPath
 } = require("@nexaloid/nexaloid");
 
 const hmm = new Tokenizer();
-hmm.loadPlugin(hmmPluginPath, hmmArtifactPath);
+// Use the config helper, not the bare artifact path: only JSON can carry
+// thread_safe, and without it batch tokenization stays serialized (~1.45x slower).
+hmm.loadPlugin(hmmPluginPath, hmmPluginConfig());
 
 const entity = new Tokenizer();
 entity.loadPlugin(entityPluginPath, JSON.stringify({ artifact: entityArtifactPath }));

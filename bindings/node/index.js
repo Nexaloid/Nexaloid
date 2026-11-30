@@ -92,11 +92,42 @@ class Tokenizer extends native.Tokenizer {
   }
 }
 
+function hmmRuntimeParams() {
+  // The release manifest is the source of truth for candidate scores, mirroring the
+  // Python binding, so a package cannot ship scores the plugin disagrees with.
+  const fallback = { hmm_score: -14.0, lexicon_score: -5.0 };
+  let runtime = null;
+  try {
+    runtime = JSON.parse(fs.readFileSync(hmmManifestPath, "utf8")).runtime;
+  } catch {
+    runtime = null;
+  }
+  if (!runtime || typeof runtime !== "object") return fallback;
+  for (const key of Object.keys(fallback)) {
+    if (typeof runtime[key] === "number") fallback[key] = runtime[key];
+  }
+  return fallback;
+}
+
+// Pass this to loadPlugin instead of the bare artifact path: a string config cannot
+// carry thread_safe, which leaves nx_tokenize_batch serialized.
+function hmmPluginConfig(artifact = hmmArtifactPath) {
+  const runtime = hmmRuntimeParams();
+  return JSON.stringify({
+    artifact: String(artifact),
+    hmm_score: runtime.hmm_score,
+    lexicon_score: runtime.lexicon_score,
+    thread_safe: true,
+  });
+}
+
 module.exports = {
   Tokenizer,
   hmmArtifactPath,
   hmmManifestPath,
   hmmManifest: () => JSON.parse(fs.readFileSync(hmmManifestPath, "utf8")),
+  hmmRuntimeParams,
+  hmmPluginConfig,
   hmmPluginPath,
   entityArtifactPath,
   entityManifestPath,

@@ -370,13 +370,24 @@ console.log(hmmManifest().quality.lattice_heldout.token_f1);
 println!("{}", nexaloid::bundled_hmm_artifact_path().display());
 ```
 
-HMM plugin configuration example, accepting either an artifact path or JSON:
+HMM plugin configuration example, accepting either an artifact path or JSON. Pass JSON, because
+a bare path cannot carry `thread_safe` and would leave batch tokenization serialized:
 
 ```json
-{"artifact":"data/hmm/bmes_hmm_wordhub_lattice.nxhmm","hmm_score":-14.0}
+{"artifact":"data/hmm/bmes_hmm_wordhub_lattice.nxhmm","hmm_score":-14.0,"lexicon_score":-5.0,"thread_safe":true}
 ```
 
+The Python and Node bindings build this config for you (`hmm_plugin_config()` / `hmmPluginConfig()`),
+reading `hmm_score` and `lexicon_score` from `manifest["runtime"]` so the shipped binary and the
+binding cannot disagree. `check_nxhmm.py` in `NexaloidHMM` diffs that manifest block against the
+plugin's compiled-in defaults.
+
 `hmm_score` is an empirical weight used directly as the candidate edge score during Viterbi decoding. It is added with rule scores and dictionary log-probabilities, and controls the merge strength for unknown words. The default value, -14.0, is audited with manually selected risk cases, WordHub cases, and structured-token probes (`tools/hmm_score_audit.py`) to balance recall and segmentation precision.
+
+Read the runtime numbers as `manifest["runtime_plugin_baseline"]`, not
+`manifest["quality"]`: the latter scores a Python lexicon-lattice decoder that is stronger than
+what ships, and the WordHub heldout overlaps the artifact's own lexicon by 98.3 %, so the HMM
+decoder channel contributes nothing on it. See `NexaloidHMM/README.md`.
 
 Two more knobs control candidate hygiene:
 
