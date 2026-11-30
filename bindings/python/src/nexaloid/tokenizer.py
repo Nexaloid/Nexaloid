@@ -208,6 +208,51 @@ def entity_manifest() -> dict:
     return json.loads(entity_manifest_path().read_text(encoding="utf-8"))
 
 
+# Runtime knobs for the entity provider. As with HMM, the release manifest is the source
+# of truth: `export_nxbmes.py` writes manifest["runtime"] and `check_nxbmes.py` fails if it
+# disagrees with the plugin's compiled-in constants.
+_ENTITY_DEFAULT_RUNTIME = {
+    "score_per_char": 3.0,
+    "edge_penalty": 10.0,
+    "min_margin": 35.0,
+}
+
+
+def entity_runtime_params() -> dict:
+    try:
+        runtime = entity_manifest().get("runtime")
+    except (OSError, ValueError, KeyError):
+        runtime = None
+    if not isinstance(runtime, dict):
+        return dict(_ENTITY_DEFAULT_RUNTIME)
+    params = dict(_ENTITY_DEFAULT_RUNTIME)
+    for key in params:
+        value = runtime.get(key)
+        if isinstance(value, (int, float)):
+            params[key] = float(value)
+    return params
+
+
+def entity_plugin_config(artifact: Path | None = None) -> str:
+    """Build the JSON config for the entity plugin.
+
+    Prefer this over a bare artifact path. The entity provider is stateless after init, so
+    declaring `thread_safe` lets nx_tokenize_batch run its workers in parallel; a bare path
+    cannot carry the flag and silently serializes batch tokenization (~1.26x slower).
+    """
+    params = entity_runtime_params()
+    return json.dumps(
+        {
+            "artifact": str(artifact if artifact is not None else entity_artifact_path()),
+            "score_per_char": params["score_per_char"],
+            "edge_penalty": params["edge_penalty"],
+            "min_margin": params["min_margin"],
+            "thread_safe": True,
+        },
+        sort_keys=True,
+    )
+
+
 def _resolve_domain_dict_path(domain: str | None) -> Path | None:
     if domain is None:
         return None

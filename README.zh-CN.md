@@ -404,23 +404,19 @@ python tools/stage_assets.py
 加载插件时可直接传入 artifact 路径，也可使用 JSON 配置：
 
 ```json
-{"artifact":"data/entity/entity_bmes_perceptron.nxbmes","score_per_char":3.0,"edge_penalty":10.0,"min_margin":35.0,"min_chars":2,"max_chars":64,"flags":4}
+{"artifact":"data/entity/entity_bmes_perceptron.nxbmes","score_per_char":3.0,"edge_penalty":10.0,"min_margin":35.0,"min_chars":2,"max_chars":64,"flags":4,"thread_safe":true}
 ```
 
-Python 包会同时暴露内置模型和插件路径：
+请传 JSON 而不是裸路径：`thread_safe` 只能在配置里声明，而该插件 init 之后不持有可变状态，漏掉这个标记会让批量分词无谓地串行化（8 线程批量实测慢 `1.26x`）。这些数值发布在 `manifest["runtime"]` 中，绑定会代为生成配置：
 
 ```python
-import json
-from nexaloid import Tokenizer, entity_artifact_path, entity_plugin_path
+from nexaloid import Tokenizer, entity_plugin_config, entity_plugin_path
 
 tokenizer = Tokenizer()
-tokenizer.load_plugin(
-    entity_plugin_path(),
-    json.dumps({"artifact": str(entity_artifact_path())}),
-)
+tokenizer.load_plugin(entity_plugin_path(), entity_plugin_config())
 ```
 
-每个解码实体都要通过 `min_margin` 的平均逐字符 emission margin 门槛；模型通用词表中已有的词不会再次作为实体输出。候选分数为 `min(400, score_per_char * margin - edge_penalty)`，因此长度本身不能稳定压过词典路径。插件会在加载时建立特征索引，并用高精度 gate 跳过缺少强实体信号文本的完整 Viterbi 推理。Unicode 空白和标点是硬边界；`·`、`-`、`‐`、`‑`、`&`、`/` 仅在两侧均为字母或数字时可保留在实体内部。ASCII 实体仍要求 ASCII 边界。输出 token 的 `source=plugin`，`flags` 默认为 `4`，与 HMM 插件使用的 `1`/`2` 不冲突。内置的 release-safe 模型只使用 THUOCL（MIT）、JD 评论（Apache-2.0）和确定性合成样本，manifest 中的 dev F1 为 `0.793487`、test F1 为 `0.864987`。与其他插件相同，加载后批量分词当前会串行执行。
+每个解码实体都要通过 `min_margin` 的平均逐字符 emission margin 门槛；模型通用词表中已有的词不会再次作为实体输出。候选分数为 `min(400, score_per_char * margin - edge_penalty)`，因此长度本身不能稳定压过词典路径。插件会在加载时建立特征索引，并用高精度 gate 跳过缺少强实体信号文本的完整 Viterbi 推理。Unicode 空白和标点是硬边界；`·`、`-`、`‐`、`‑`、`&`、`/` 仅在两侧均为字母或数字时可保留在实体内部。ASCII 实体仍要求 ASCII 边界。输出 token 的 `source=plugin`，`flags` 默认为 `4`，与 HMM 插件使用的 `1`/`2` 不冲突。内置的 release-safe 模型只使用 THUOCL（MIT）、JD 评论（Apache-2.0）和确定性合成样本，manifest 中的 dev F1 为 `0.793487`、test F1 为 `0.864987`。运行时两道保守闸门（proposal gate 与 `min_margin`）使它更接近"高精度抽取器"而非"全量识别器"：对照人工 Span 标注实测精确率 `0.9355`/`0.9204`、召回率 `0.1815`/`0.1946`（dev/test）。只有插件声明 `thread_safe` 时批量分词才会并行，本插件已支持。
 
 可用交错轮次和中位数门槛测量插件开销：
 

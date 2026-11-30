@@ -121,6 +121,36 @@ function hmmPluginConfig(artifact = hmmArtifactPath) {
   });
 }
 
+function entityRuntimeParams() {
+  // Mirrors the Python binding: the release manifest carries the runtime knobs, so the
+  // package cannot ship scores the plugin binary disagrees with.
+  const fallback = { score_per_char: 3.0, edge_penalty: 10.0, min_margin: 35.0 };
+  let runtime = null;
+  try {
+    runtime = JSON.parse(fs.readFileSync(entityManifestPath, "utf8")).runtime;
+  } catch {
+    runtime = null;
+  }
+  if (!runtime || typeof runtime !== "object") return fallback;
+  for (const key of Object.keys(fallback)) {
+    if (typeof runtime[key] === "number") fallback[key] = runtime[key];
+  }
+  return fallback;
+}
+
+// Prefer this over the bare artifact path: a string config cannot carry thread_safe, and
+// the entity provider is stateless after init, so omitting it serializes batch tokenization.
+function entityPluginConfig(artifact = entityArtifactPath) {
+  const runtime = entityRuntimeParams();
+  return JSON.stringify({
+    artifact: String(artifact),
+    score_per_char: runtime.score_per_char,
+    edge_penalty: runtime.edge_penalty,
+    min_margin: runtime.min_margin,
+    thread_safe: true,
+  });
+}
+
 module.exports = {
   Tokenizer,
   hmmArtifactPath,
@@ -132,6 +162,8 @@ module.exports = {
   entityArtifactPath,
   entityManifestPath,
   entityManifest: () => JSON.parse(fs.readFileSync(entityManifestPath, "utf8")),
+  entityRuntimeParams,
+  entityPluginConfig,
   entityPluginPath,
   Source,
   Mode: {
