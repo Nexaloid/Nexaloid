@@ -581,6 +581,14 @@ def check_hmm_score_audit() -> None:
     assert hmm_score_audit_main() == 0
 
 
+def check_hmm_real_text_agreement() -> None:
+    from hmm_real_text_agreement import main as hmm_agreement_main
+
+    # Drift gate over the harvested real-text agreement set; skips cleanly when the
+    # harvest asset is absent.
+    assert hmm_agreement_main() == 0
+
+
 def check_rule_audit() -> None:
     assert rule_audit_main() == 0
 
@@ -619,6 +627,7 @@ def main() -> int:
         check_rust_sys_hmm_artifact_synced,
         check_plugin_integration,
         check_hmm_score_audit,
+        check_hmm_real_text_agreement,
         check_rule_audit,
     ]
     failed = 0
