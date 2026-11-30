@@ -75,8 +75,10 @@
     }
   },
   "runtime": {
+    "abi_version": 2,
     "hmm_score": -14.0,
-    "lexicon_score": -5.0
+    "lexicon_score": -5.0,
+    "plugin_version": "0.3.0"
   },
   "runtime_plugin_baseline": {
     "artifact": "data/hmm/bmes_hmm_wordhub_lattice.nxhmm",
