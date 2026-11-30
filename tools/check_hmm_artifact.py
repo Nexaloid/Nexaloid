@@ -70,6 +70,25 @@ def main() -> int:
     assert quality["token_f1"] >= 0.98
     assert quality["boundary_f1"] >= 0.99
     assert quality["passed"] == quality["total"]
+
+    # The real-text numbers are the ones that describe behaviour on prose a person judged,
+    # so the shipped package must at least carry them consistently.
+    real = manifest.get("runtime_real_baseline")
+    if real:
+        assert real["schema"] == "nexaloid.hmm_runtime_baseline.v1"
+        assert real["artifact_sha256"] == digest, "real-text baseline used a different artifact"
+        assert real["runtime"]["total"] == real["without_plugin"]["total"]
+        print(
+            f"real_text_gold\t{real['runtime']['exact']}/{real['runtime']['total']}"
+            f"\ttoken_f1={real['runtime']['token_f1']:.4f}"
+            f"\tbase_only={real['without_plugin']['exact']}/{real['without_plugin']['total']}"
+            f"\ttoken_f1={real['without_plugin']['token_f1']:.4f}"
+        )
+        if real["runtime"]["token_f1"] < real["without_plugin"]["token_f1"]:
+            print(
+                "REGRESSION\tHMM plugin trails the base dictionary alone on human-labeled"
+                " real text; do not present HMM accuracy figures without this caveat"
+            )
     print("hmm_artifact_ok")
     print(f"sha256\t{digest}")
     return 0

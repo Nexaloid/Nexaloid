@@ -250,6 +250,62 @@
       "total": 400
     }
   },
+  "runtime_real_baseline": {
+    "artifact": "data/hmm/bmes_hmm_wordhub_lattice.nxhmm",
+    "artifact_sha256": "2e2050050dd8dd541de7533c478b5e02b07251ff4ecda284eb3353fc27312dab",
+    "cases": "../NexaloidHMM/data/tasks/unk_hmm/eval_real.tsv",
+    "channel_attribution": {
+      "both": {
+        "boundary_f1": 0.955399,
+        "exact": 7,
+        "token_f1": 0.876087,
+        "total": 36
+      },
+      "hmm_marginal_token_f1": -0.061283,
+      "hmm_only": {
+        "boundary_f1": 0.963048,
+        "exact": 14,
+        "token_f1": 0.897216,
+        "total": 36
+      },
+      "lexicon_only": {
+        "boundary_f1": 0.977528,
+        "exact": 19,
+        "token_f1": 0.93737,
+        "total": 36
+      }
+    },
+    "core_version": "0.1.36",
+    "decoder": "nexaloid_plugin_hmm_lattice CandidateProvider (runtime)",
+    "eval_sha256": "78d96157c4db3817e77f95131ac8a03129afc9895169cb9b225aae3f5c3beb69",
+    "generated": "2026-11-30",
+    "hmm_score": -14.0,
+    "lexicon_dropout": null,
+    "lexicon_score": -5.0,
+    "runtime": {
+      "boundary_f1": 0.955399,
+      "exact": 7,
+      "hmm_score": -14.0,
+      "token_f1": 0.876087,
+      "total": 36
+    },
+    "schema": "nexaloid.hmm_runtime_baseline.v1",
+    "score_matrix": [
+      {
+        "boundary_f1": 0.955399,
+        "exact": 7,
+        "hmm_score": -14.0,
+        "token_f1": 0.876087,
+        "total": 36
+      }
+    ],
+    "without_plugin": {
+      "boundary_f1": 0.983425,
+      "exact": 23,
+      "token_f1": 0.953751,
+      "total": 36
+    }
+  },
   "schema": "nexaloid.hmm_manifest.v1",
   "uncompressed_lexicon_bytes": 144149
 }
