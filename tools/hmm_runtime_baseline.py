@@ -20,6 +20,8 @@ import datetime as dt
 import hashlib
 import json
 import os
+import random
+import subprocess
 import sys
 import tempfile
 from pathlib import Path
@@ -48,7 +50,9 @@ def core_version() -> str:
     return lib.nx_runtime_version().decode("utf-8", "replace")
 
 ARTIFACT = ROOT / "data" / "hmm" / "bmes_hmm_wordhub_lattice.nxhmm"
-DEFAULT_CASES = ROOT.parent / "NexaloidHMM" / "data" / "tasks" / "unk_hmm" / "eval_wordhub.tsv"
+HMM_ROOT = ROOT.parent / "NexaloidHMM"
+CASES_DEFAULT = HMM_ROOT / "data" / "tasks" / "unk_hmm" / "eval_wordhub.tsv"
+DEFAULT_CASES = CASES_DEFAULT
 DEFAULT_OUT = ROOT.parent / "NexaloidHMM" / "data" / "releases" / "hmm" / "runtime_plugin_baseline.json"
 DEFAULT_SCORES = [-20.0, -16.0, -14.0, -12.0, -10.0, -8.0]
 
@@ -104,6 +108,83 @@ def score_run(cases: list[tuple[str, list[str]]], decode) -> dict:
     }
 
 
+def build_dropout_artifact(rate: float, seed: int, workdir: Path) -> tuple[Path, int, int]:
+    """Rebuild the artifact with a slice of its lexicon removed.
+
+    On the shipped artifact the embedded lexicon already contains 98.3% of the expected
+    words, so the BMES channel has nothing to contribute and a runtime baseline cannot
+    tell a working decoder from a dead one. Dropping the gold words makes them unknown
+    by construction, which is the only way to measure the provider honestly.
+    """
+    exporter = HMM_ROOT / "tools" / "export_nxhmm.py"
+    if not exporter.exists():
+        raise SystemExit(f"NexaloidHMM exporter not found at {exporter}")
+
+    lexicon = {
+        word
+        for raw in (HMM_ROOT / "data" / "tasks" / "unk_hmm" / "lexicon_wordhub.txt")
+        .read_text(encoding="utf-8")
+        .splitlines()
+        for word in raw.split()
+    }
+    gold = {
+        word
+        for raw in CASES_DEFAULT.read_text(encoding="utf-8").splitlines()
+        if raw.strip() and not raw.startswith("#")
+        for word in raw.split("\t", 1)[1].split()
+    }
+    droppable = lexicon & gold
+    rng = random.Random(seed)
+    dropped = {word for word in sorted(droppable) if rng.random() < rate}
+    kept = sorted(droppable - dropped | (lexicon - droppable))
+
+    kept_path = workdir / "lexicon_kept.txt"
+    kept_path.write_text("\n".join(kept) + "\n", encoding="utf-8", newline="\n")
+    artifact = workdir / f"dropout_{rate:g}_{seed}.nxhmm"
+    subprocess.run(
+        [
+            sys.executable,
+            str(exporter),
+            "--lexicon",
+            str(kept_path),
+            "--out",
+            str(artifact),
+            "--manifest",
+            str(workdir / "dropout_manifest.json"),
+            "--skip-quality",
+            "--allow-missing-runtime-baseline",
+        ],
+        check=True,
+        cwd=HMM_ROOT,
+        stdout=subprocess.DEVNULL,
+    )
+    return artifact, len(dropped), len(droppable)
+
+
+def channel_attribution(plugin_path, cases, artifact, default_score, lexicon_score, kill_score) -> dict:
+    """Ablate each candidate channel so a dictionary-shaped eval set cannot report a
+    dead BMES decoder as an HMM win."""
+    attribution: dict[str, object] = {}
+    for label, config in (
+        ("lexicon_only", {"hmm_score": kill_score, "lexicon_score": lexicon_score}),
+        ("hmm_only", {"hmm_score": default_score, "lexicon_score": kill_score}),
+        ("both", {"hmm_score": default_score, "lexicon_score": lexicon_score}),
+    ):
+        tokenizer = Tokenizer()
+        try:
+            tokenizer.load_plugin(
+                plugin_path, json.dumps({"artifact": str(artifact), "thread_safe": True, **config})
+            )
+            attribution[label] = score_run(cases, tokenizer.lcut)
+        finally:
+            tokenizer.close()
+        print(f"  channel[{label}]\t{attribution[label]['exact']}/{attribution[label]['total']}\ttoken_f1={attribution[label]['token_f1']:.4f}")
+    attribution["hmm_marginal_token_f1"] = round(
+        attribution["both"]["token_f1"] - attribution["lexicon_only"]["token_f1"], 6
+    )
+    return attribution
+
+
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--cases", type=Path, default=DEFAULT_CASES)
@@ -118,6 +199,14 @@ def main() -> int:
         default=-1000.0,
         help="Score used to disable one candidate channel for ablation.",
     )
+    parser.add_argument(
+        "--lexicon-dropout",
+        type=float,
+        default=None,
+        help="Also rebuild the artifact with this fraction of gold lexicon words removed "
+        "and re-run channel attribution, to measure real unknown-word recovery.",
+    )
+    parser.add_argument("--dropout-seed", type=int, default=0)
     args = parser.parse_args()
 
     cases = read_cases(args.cases)
@@ -154,30 +243,37 @@ def main() -> int:
             if score == args.default_score:
                 default_run = run
 
-        # Channel attribution. The plugin emits two independent candidate kinds:
-        # lexicon-trie hints (flags=1, scored by lexicon_score) and BMES-decoded
-        # unknown words (flags=2, scored by hmm_score). Ablating each channel shows
-        # which one actually carries the gain, so a dictionary-shaped eval set cannot
-        # quietly report a dead HMM decoder as an HMM win.
-        attribution: dict[str, object] = {}
-        for label, config in (
-            ("lexicon_only", {"hmm_score": args.kill_score, "lexicon_score": args.lexicon_score}),
-            ("hmm_only", {"hmm_score": args.default_score, "lexicon_score": args.kill_score}),
-            ("both", {"hmm_score": args.default_score, "lexicon_score": args.lexicon_score}),
-        ):
-            tokenizer = Tokenizer()
-            try:
-                tokenizer.load_plugin(
-                    plugin_path,
-                    json.dumps({"artifact": str(args.artifact), "thread_safe": True, **config}),
-                )
-                attribution[label] = score_run(cases, tokenizer.lcut)
-            finally:
-                tokenizer.close()
-            print(f"channel[{label}]\t{attribution[label]['exact']}/{attribution[label]['total']}\ttoken_f1={attribution[label]['token_f1']:.4f}")
-        attribution["hmm_marginal_token_f1"] = round(
-            attribution["both"]["token_f1"] - attribution["lexicon_only"]["token_f1"], 6
+        # Channel attribution on the shipped artifact.
+        attribution = channel_attribution(
+            plugin_path, cases, args.artifact, args.default_score, args.lexicon_score, args.kill_score
         )
+        print(f"channel[hmm_marginal_token_f1]\t{attribution['hmm_marginal_token_f1']:+.4f}")
+
+        # Repeat on an artifact whose lexicon no longer contains the gold words. That is
+        # the only honest runtime measurement of unknown-word recovery: on the shipped
+        # artifact the embedded dictionary makes the decoder channel redundant by
+        # construction.
+        dropout_payload: dict | None = None
+        if args.lexicon_dropout:
+            artifact, dropped, droppable = build_dropout_artifact(
+                args.lexicon_dropout, args.dropout_seed, Path(tmp)
+            )
+            print(f"dropout\trate={args.lexicon_dropout:g}\tdropped={dropped}/{droppable}")
+            dropout_attribution = channel_attribution(
+                plugin_path, cases, artifact, args.default_score, args.lexicon_score, args.kill_score
+            )
+            dropout_payload = {
+                "rate": args.lexicon_dropout,
+                "seed": args.dropout_seed,
+                "dropped_words": dropped,
+                "droppable_words": droppable,
+                "attribution": dropout_attribution,
+            }
+            print(
+                f"dropout_hmm_marginal_token_f1\t{dropout_attribution['hmm_marginal_token_f1']:+.4f}"
+                f"\tboth={dropout_attribution['both']['exact']}/{dropout_attribution['both']['total']}"
+                f"\tlexicon_only={dropout_attribution['lexicon_only']['exact']}"
+            )
 
         # Base dictionary without the plugin, as the reference point the plugin has
         # to beat. Kept separate so a dictionary regression cannot masquerade as an
@@ -204,6 +300,7 @@ def main() -> int:
         "runtime": default_run,
         "without_plugin": no_plugin,
         "channel_attribution": attribution,
+        "lexicon_dropout": dropout_payload,
         "score_matrix": matrix,
     }
     args.out.parent.mkdir(parents=True, exist_ok=True)
