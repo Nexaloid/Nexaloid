@@ -194,7 +194,7 @@
         "total": 400
       }
     },
-    "core_version": "0.1.37",
+    "core_version": "1.0.0",
     "decoder": "nexaloid_plugin_hmm_lattice CandidateProvider (runtime)",
     "eval_sha256": "3719110a5452b9b902894c758bcfb0d80896f203a8b55be92355fb75d5cffecd",
     "generated": "2026-12-01",
@@ -276,7 +276,7 @@
         "total": 36
       }
     },
-    "core_version": "0.1.37",
+    "core_version": "1.0.0",
     "decoder": "nexaloid_plugin_hmm_lattice CandidateProvider (runtime)",
     "eval_sha256": "78d96157c4db3817e77f95131ac8a03129afc9895169cb9b225aae3f5c3beb69",
     "generated": "2026-12-01",
