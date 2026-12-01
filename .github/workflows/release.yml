@@ -23,6 +23,14 @@ on:
         description: "Publish GitHub native SDK assets"
         type: boolean
         default: true
+      scope:
+        description: "Version scope to rewrite: core, packages, or all"
+        type: choice
+        options:
+          - all
+          - core
+          - packages
+        default: all
   push:
     tags:
       - "core-v*"
@@ -63,7 +71,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        python: ["3.9", "3.10", "3.11", "3.12", "3.13"]
+        python: ["3.9", "3.10", "3.11", "3.12", "3.13", "3.14"]
         target: &release-targets
           # Python 3.9 is no longer provided for ubuntu-26.04 runners; keep the
           # x64 Linux wheel matrix on 24.04 so all supported versions build.
@@ -93,7 +101,7 @@ jobs:
         with:
           python-version: ${{ matrix.python }}
       - name: Set release version
-        run: python ${{ github.workspace }}/tools/set_release_version.py "${{ github.event_name == 'workflow_dispatch' && inputs.version || github.ref_name }}" --scope "${{ github.event_name == 'workflow_dispatch' && 'all' || 'core' }}"
+        run: python ${{ github.workspace }}/tools/set_release_version.py "${{ github.event_name == 'workflow_dispatch' && inputs.version || github.ref_name }}" --scope "${{ github.event_name == 'workflow_dispatch' && inputs.scope || 'core' }}"
       - name: Set up Zig
         uses: ./.github/actions/setup-zig
         with:
@@ -205,7 +213,7 @@ jobs:
         with:
           python-version: "3.x"
       - name: Set release version
-        run: python tools/set_release_version.py "${{ github.event_name == 'workflow_dispatch' && inputs.version || github.ref_name }}" --scope "${{ github.event_name == 'workflow_dispatch' && 'all' || 'core' }}"
+        run: python tools/set_release_version.py "${{ github.event_name == 'workflow_dispatch' && inputs.version || github.ref_name }}" --scope "${{ github.event_name == 'workflow_dispatch' && inputs.scope || 'core' }}"
       - name: Set up Zig
         uses: ./.github/actions/setup-zig
         with:
@@ -346,10 +354,15 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           RELEASE_VERSION: ${{ github.event_name == 'workflow_dispatch' && inputs.version || github.ref_name }}
         run: |
-          case "$RELEASE_VERSION" in
-            v*) RELEASE_TAG="$RELEASE_VERSION" ;;
-            *) RELEASE_TAG="v$RELEASE_VERSION" ;;
-          esac
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            case "$RELEASE_VERSION" in
+              v*) RELEASE_TAG="$RELEASE_VERSION" ;;
+              *) RELEASE_TAG="v$RELEASE_VERSION" ;;
+            esac
+          else
+            # A tag run already names the release: core-v1.0.0, not vcore-v1.0.0.
+            RELEASE_TAG="$RELEASE_VERSION"
+          fi
           if ! gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
             gh release create "$RELEASE_TAG" --title "$RELEASE_TAG" --generate-notes
           fi
@@ -380,10 +393,15 @@ jobs:
           RELEASE_VERSION: ${{ github.event_name == 'workflow_dispatch' && inputs.version || github.ref_name }}
         shell: bash
         run: |
-          case "$RELEASE_VERSION" in
-            v*) RELEASE_TAG="$RELEASE_VERSION" ;;
-            *) RELEASE_TAG="v$RELEASE_VERSION" ;;
-          esac
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            case "$RELEASE_VERSION" in
+              v*) RELEASE_TAG="$RELEASE_VERSION" ;;
+              *) RELEASE_TAG="v$RELEASE_VERSION" ;;
+            esac
+          else
+            # A tag run already names the release: core-v1.0.0, not vcore-v1.0.0.
+            RELEASE_TAG="$RELEASE_VERSION"
+          fi
 
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
@@ -441,7 +459,7 @@ jobs:
         with:
           python-version: "3.x"
       - name: Set release version
-        run: python tools/set_release_version.py "${{ github.event_name == 'workflow_dispatch' && inputs.version || github.ref_name }}" --scope "${{ github.event_name == 'workflow_dispatch' && 'all' || 'core' }}"
+        run: python tools/set_release_version.py "${{ github.event_name == 'workflow_dispatch' && inputs.version || github.ref_name }}" --scope "${{ github.event_name == 'workflow_dispatch' && inputs.scope || 'core' }}"
       - name: Set up Zig
         uses: ./.github/actions/setup-zig
         with:
@@ -473,7 +491,7 @@ jobs:
         with:
           version: 0.16.0
       - name: Set release version
-        run: python tools/set_release_version.py "${{ github.event_name == 'workflow_dispatch' && inputs.version || github.ref_name }}" --scope "${{ github.event_name == 'workflow_dispatch' && 'all' || 'core' }}"
+        run: python tools/set_release_version.py "${{ github.event_name == 'workflow_dispatch' && inputs.version || github.ref_name }}" --scope "${{ github.event_name == 'workflow_dispatch' && inputs.scope || 'core' }}"
       - name: Stage Cargo data
         run: |
           python - <<'PY'
@@ -673,7 +691,7 @@ jobs:
         with:
           python-version: "3.x"
       - name: Set release version
-        run: python ${{ github.workspace }}/tools/set_release_version.py "${{ github.event_name == 'workflow_dispatch' && inputs.version || github.ref_name }}" --scope "${{ github.event_name == 'workflow_dispatch' && 'all' || 'core' }}"
+        run: python ${{ github.workspace }}/tools/set_release_version.py "${{ github.event_name == 'workflow_dispatch' && inputs.version || github.ref_name }}" --scope "${{ github.event_name == 'workflow_dispatch' && inputs.scope || 'core' }}"
       - name: Set up Zig
         uses: ./.github/actions/setup-zig
         with:
@@ -735,7 +753,7 @@ jobs:
         with:
           python-version: "3.x"
       - name: Set release version
-        run: python ${{ github.workspace }}/tools/set_release_version.py "${{ github.event_name == 'workflow_dispatch' && inputs.version || github.ref_name }}" --scope "${{ github.event_name == 'workflow_dispatch' && 'all' || 'core' }}"
+        run: python ${{ github.workspace }}/tools/set_release_version.py "${{ github.event_name == 'workflow_dispatch' && inputs.version || github.ref_name }}" --scope "${{ github.event_name == 'workflow_dispatch' && inputs.scope || 'core' }}"
       - name: Stage npm data
         run: |
           python - <<'PY'
