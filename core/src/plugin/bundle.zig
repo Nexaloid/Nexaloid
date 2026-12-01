@@ -346,16 +346,16 @@ pub fn readFile(allocator: std.mem.Allocator, path: [*:0]const u8) ![]u8 {
 }
 
 test "core compatibility mirrors the domain loader rule" {
-    try std.testing.expect(coreCompatible("0.1.36", "0.1.35"));
-    try std.testing.expect(coreCompatible("0.1.36", "0.1.36"));
+    try std.testing.expect(coreCompatible("0.1.37", "0.1.35"));
+    try std.testing.expect(coreCompatible("0.1.37", "0.1.37"));
     try std.testing.expect(!coreCompatible("0.1.34", "0.1.35"));
     // Different major.minor is rejected even when numerically newer.
     try std.testing.expect(!coreCompatible("0.8.1", "0.1.35"));
     try std.testing.expect(!coreCompatible("0.2.0", "0.1.35"));
     // A development build never blocks on release metadata.
-    try std.testing.expect(coreCompatible("0.1.36-dev", "0.9.0"));
+    try std.testing.expect(coreCompatible("0.1.37-dev", "0.9.0"));
     // Unparseable declarations are ignored rather than failing the load.
-    try std.testing.expect(coreCompatible("0.1.36", "not-a-version"));
+    try std.testing.expect(coreCompatible("0.1.37", "not-a-version"));
 }
 
 test "platformKey is stable and non-empty" {
