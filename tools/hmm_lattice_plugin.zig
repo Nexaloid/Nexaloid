@@ -15,7 +15,7 @@ const c = if (builtin.os.tag == .windows) @cImport({
 // ABI v2 gives the provider the scanner's character view, which removes a second
 // UTF-8 decode and a per-call allocation from every nx_plugin_provide_candidates.
 const abi_version = 2;
-const plugin_version = "0.3.0";
+const plugin_version = "2026.12.01";
 const candidate_provider_kind = 1;
 const artifact_magic = "NXHMM001";
 const header_len = 44;

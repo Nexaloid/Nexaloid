@@ -404,11 +404,11 @@ A domain release bundle publishes a dictionary, one or more entity artifacts, an
 with `--plugin`) the provider binaries for each target platform. Loading it is one call:
 
 ```c
-NxStatus status = nx_load_domain_bundle(engine, "releases/0.9.1", NULL);
+NxStatus status = nx_load_domain_bundle(engine, "releases/2026.12.01", NULL);
 ```
 
 ```python
-tokenizer.load_domain_bundle("releases/0.9.1")
+tokenizer.load_domain_bundle("releases/2026.12.01")
 ```
 
 It reads `release.json`, checks `compat.core` against the running core, loads the domain

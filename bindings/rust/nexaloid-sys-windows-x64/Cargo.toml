@@ -1,6 +1,6 @@
 [package]
 name = "nexaloid-sys-windows-x64"
-version = "0.1.37"
+version = "1.0.0"
 edition = "2021"
 description = "Windows x64 native library for nexaloid-sys"
 license = "Apache-2.0"

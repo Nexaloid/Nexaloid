@@ -5,6 +5,13 @@ use std::path::{Path, PathBuf};
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
+/// Native core versions this crate works with.
+///
+/// The crate is date-versioned (its last segment is the release day), so the number says
+/// *when* it was built, not what it is compatible with. Compatibility is this range, and it
+/// is checked by the native `nx_core_satisfies` rather than re-derived here.
+pub const SUPPORTED_CORE: &str = ">=1.0,<2";
+
 pub fn bundled_hmm_artifact_path() -> std::path::PathBuf {
     sys::bundled_hmm_artifact_path()
 }
@@ -51,18 +58,27 @@ fn runtime_version_from_ptr(pointer: *const c_char) -> Result<String, Error> {
     Ok(version.to_string())
 }
 
-fn check_component_version(component: &str, expected: &str, actual: &str) -> Result<(), Error> {
-    if expected == actual {
-        return Ok(());
-    }
-    Err(compatibility_error(format!(
-        "{component} version mismatch: expected {expected}, found {actual}"
-    )))
+/// Whether the loaded native runtime satisfies `required`.
+///
+/// Delegates to the core so this crate cannot disagree with other bindings about what
+/// "compatible" means.
+pub fn core_satisfies(required: &str) -> bool {
+    sys::core_satisfies(required)
 }
 
 fn ensure_runtime_compatible() -> Result<(), Error> {
-    check_component_version("nexaloid-sys crate", VERSION, sys::VERSION)?;
-    check_component_version("native runtime", VERSION, &runtime_version()?)
+    // Only the native runtime is checked here. Cargo already resolves `nexaloid-sys` against
+    // this crate's `>=1.0,<2` constraint, and that crate is versioned with the binary it
+    // ships, so a runtime string comparison would only re-introduce the lockstep coupling
+    // this release removed.
+    let actual = runtime_version()?;
+    if core_satisfies(SUPPORTED_CORE) {
+        return Ok(());
+    }
+    Err(compatibility_error(format!(
+        "native runtime {actual} does not satisfy {SUPPORTED_CORE}; upgrade the nexaloid crate \
+         to a build that supports your core, or downgrade the core"
+    )))
 }
 
 #[derive(Clone, Copy)]
@@ -437,8 +453,8 @@ fn check(status: sys::NxStatus) -> Result<(), Error> {
 mod tests {
     use super::{
         bundled_entity_artifact_path, bundled_entity_plugin_path, bundled_hmm_artifact_path,
-        bundled_hmm_plugin_path, check_component_version, runtime_version,
-        runtime_version_from_ptr, Mode, Source, Tokenizer, VERSION,
+        bundled_hmm_plugin_path, core_satisfies, runtime_version,
+        runtime_version_from_ptr, Mode, Source, Tokenizer, SUPPORTED_CORE, VERSION,
     };
 
     fn texts(tokens: Vec<super::Token>) -> Vec<String> {
@@ -454,14 +470,20 @@ mod tests {
     }
 
     #[test]
-    fn runtime_version_matches_crate() {
-        assert_eq!(runtime_version().unwrap(), VERSION);
+    fn runtime_satisfies_supported_core_range() {
+        let actual = runtime_version().unwrap();
+        // The crate is date-versioned, so equality with the core is no longer expected; what
+        // matters is that the running core falls inside the declared range.
+        assert!(
+            super::core_satisfies(super::SUPPORTED_CORE),
+            "native runtime {actual} is outside {}",
+            super::SUPPORTED_CORE
+        );
+        assert!(!super::core_satisfies(">=9.0,<10"));
+        assert!(super::core_satisfies(">=1.0,<2"));
         let missing = runtime_version_from_ptr(std::ptr::null())
             .expect_err("missing runtime version symbol must fail");
         assert!(missing.message.contains("outdated Nexaloid library"));
-        let error = check_component_version("native runtime", VERSION, "0.0.0-old")
-            .expect_err("mismatched runtime must fail");
-        assert!(error.message.contains("version mismatch"));
     }
 
     #[test]

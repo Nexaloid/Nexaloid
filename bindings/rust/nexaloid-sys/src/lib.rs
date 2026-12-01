@@ -73,6 +73,35 @@ pub fn runtime_version_ptr() -> *const c_char {
     }
 }
 
+pub fn core_satisfies(required: &str) -> bool {
+    // Delegate to the native implementation instead of comparing versions here: this is the
+    // only place the compatibility rule is defined, so the Rust side cannot drift from the
+    // Python, Node or domain-loader behaviour the way it did before (this crate used to
+    // require an exact string match against the native version).
+    let Ok(required) = std::ffi::CString::new(required) else {
+        return true;
+    };
+    #[cfg(windows)]
+    unsafe {
+        let module = get_module_handle_a(b"nexaloid.dll\0".as_ptr().cast());
+        if module.is_null() {
+            return true;
+        }
+        let symbol = get_proc_address(module, b"nx_core_satisfies\0".as_ptr().cast());
+        if symbol.is_null() {
+            // Older cores predate this symbol; fall back to the permissive answer so a
+            // library upgrade does not fail on a runtime it cannot ask.
+            return true;
+        }
+        let function: unsafe extern "C" fn(*const c_char) -> i32 = std::mem::transmute(symbol);
+        function(required.as_ptr()) != 0
+    }
+    #[cfg(not(windows))]
+    unsafe {
+        nx_core_satisfies(required.as_ptr()) != 0
+    }
+}
+
 pub fn pos_tag_name(pos_id: u16) -> Option<&'static str> {
     #[cfg(windows)]
     unsafe {
@@ -222,6 +251,8 @@ extern "C" {
     // Raw C ABI declarations. Higher-level crates should use nexaloid instead of calling these directly.
     #[cfg(not(windows))]
     pub fn nx_runtime_version() -> *const c_char;
+    #[cfg(not(windows))]
+    pub fn nx_core_satisfies(required: *const c_char) -> i32;
     pub fn nx_pos_tag_name(pos_id: u16) -> *const c_char;
     pub fn nx_engine_new(config: *const NxConfig, out_engine: *mut *mut NxEngine) -> NxStatus;
     pub fn nx_engine_free(engine: *mut NxEngine);
