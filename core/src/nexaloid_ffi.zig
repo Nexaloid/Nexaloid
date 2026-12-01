@@ -311,6 +311,12 @@ fn loadDomainBundle(engine: *NxEngine, release_dir: []const u8, options_json: ?[
 
     if (!options.plugins) return;
 
+    // A bundle whose providers exist only for other platforms is not loadable here; say so
+    // instead of quietly returning a tokenizer without its providers.
+    if (manifest.plugins.len == 0 and manifest.declared_plugins > 0) {
+        return error.DomainBundleIncompatible;
+    }
+
     for (manifest.plugins) |spec| {
         const plugin_path = try bundle_mod.joinPath(mem_allocator, release_dir, spec.path);
         defer mem_allocator.free(plugin_path);

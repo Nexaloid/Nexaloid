@@ -19,7 +19,17 @@ const c = @cImport({
     @cInclude("stdio.h");
 });
 
-pub const schema = "nexaloid.domain.release.v1";
+/// Release schemas this loader understands.
+///
+/// v2 replaced the semantic `version` field with a release `date`; the layout is otherwise
+/// unchanged, so both are accepted and the field is simply read as `label`.
+pub const schemas = [_][]const u8{
+    "nexaloid.domain.release.v1",
+    "nexaloid.domain.release.v2",
+};
+
+/// Current schema written by the release tooling.
+pub const schema = "nexaloid.domain.release.v2";
 
 /// One provider binary declared by the bundle.
 pub const PluginSpec = struct {
@@ -44,6 +54,10 @@ pub const Manifest = struct {
     /// Domain dictionary path relative to the release directory.
     dict_path: ?[]const u8 = null,
     plugins: []PluginSpec = &.{},
+    /// How many providers the manifest declared, including those with no binary for this
+    /// host. Lets the loader say "built for another platform" instead of silently loading a
+    /// bundle without its providers.
+    declared_plugins: usize = 0,
 
     pub fn deinit(self: *Manifest) void {
         self.arena.deinit();
@@ -266,11 +280,21 @@ pub fn parseManifest(allocator: std.mem.Allocator, text: []const u8, platform: [
 
     const declared_schema = if (root.get("schema")) |value| valueString(value) else null;
     if (declared_schema) |name| {
-        if (!std.mem.eql(u8, name, schema)) return error.UnsupportedSchema;
+        var supported = false;
+        for (schemas) |candidate| {
+            if (std.mem.eql(u8, name, candidate)) supported = true;
+        }
+        if (!supported) return error.UnsupportedSchema;
     }
 
     const name = if (root.get("name")) |value| valueString(value) orelse "domain" else "domain";
-    const version = if (root.get("version")) |value| valueString(value) orelse "" else "";
+    // v2 renamed this field to `date`; both are just the release label used for reporting.
+    const version = if (root.get("date")) |value|
+        valueString(value) orelse ""
+    else if (root.get("version")) |value|
+        valueString(value) orelse ""
+    else
+        "";
     const core_compat = if (root.get("compat")) |compat| switch (compat) {
         .object => |object| if (object.get("core")) |value| valueString(value) else null,
         else => null,
@@ -281,9 +305,11 @@ pub fn parseManifest(allocator: std.mem.Allocator, text: []const u8, platform: [
     } else null;
 
     var plugins = std.ArrayListUnmanaged(PluginSpec).empty;
+    var declared_plugins: usize = 0;
     if (root.get("plugins")) |plugins_value| {
         switch (plugins_value) {
             .array => |items| {
+                declared_plugins = items.items.len;
                 for (items.items) |item| {
                     const object = switch (item) {
                         .object => |entry| entry,
@@ -310,22 +336,11 @@ pub fn parseManifest(allocator: std.mem.Allocator, text: []const u8, platform: [
                     if (object.get("platforms")) |platforms_value| {
                         switch (platforms_value) {
                             .object => |platforms| {
-                                var chosen: ?std.json.Value = null;
+                                // Only a binary for this host may be selected. Earlier this
+                                // fell back to "the only entry" when nothing matched, which
+                                // meant a bundle declaring one foreign platform had its
+                                // binary loaded anyway - and failed with a bare plugin error.
                                 if (platforms.get(platform)) |value| {
-                                    chosen = value;
-                                } else {
-                                    // Fall back to the only entry when the bundle was built
-                                    // for a single platform.
-                                    var count: usize = 0;
-                                    var only: ?std.json.Value = null;
-                                    var it = platforms.iterator();
-                                    while (it.next()) |entry| {
-                                        count += 1;
-                                        only = entry.value_ptr.*;
-                                    }
-                                    if (count == 1) chosen = only;
-                                }
-                                if (chosen) |value| {
                                     if (value == .object) {
                                         const entry = value.object;
                                         if (entry.get("path")) |path_value| path = valueString(path_value) orelse "";
@@ -364,6 +379,7 @@ pub fn parseManifest(allocator: std.mem.Allocator, text: []const u8, platform: [
         .core_compat = core_compat,
         .dict_path = dict_path,
         .plugins = plugins.items,
+        .declared_plugins = declared_plugins,
     };
 }
 
@@ -443,6 +459,55 @@ test "a legacy bare requirement keeps its meaning for the 0.x line" {
     try std.testing.expect(coreCompatible("1.0.0", ""));
 }
 
+test "parseManifest accepts the dated v2 schema and reads its date" {
+    const json =
+        \\{"schema":"nexaloid.domain.release.v2","name":"finance","date":"2026.12.01",
+        \\ "compat":{"core":">=1.0,<2"},
+        \\ "plugins":[{"name":"p","platforms":{"linux-x64":{"path":"lib/linux-x64/p.so","sha256":"00"}}}]}
+    ;
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const manifest = try parseManifest(arena.allocator(), json, "linux-x64");
+    try std.testing.expectEqualStrings("2026.12.01", manifest.version);
+    try std.testing.expectEqualStrings(">=1.0,<2", manifest.core_compat.?);
+    try std.testing.expectEqual(@as(usize, 1), manifest.plugins.len);
+    // A v1 bundle stays loadable: the field was called `version` there.
+    const legacy =
+        \\{"schema":"nexaloid.domain.release.v1","name":"finance","version":"0.9.2"}
+    ;
+    const old = try parseManifest(arena.allocator(), legacy, "linux-x64");
+    try std.testing.expectEqualStrings("0.9.2", old.version);
+}
+
+test "a provider is only selected for the host platform" {
+    const json =
+        \\{"schema":"nexaloid.domain.release.v2","name":"finance","date":"2026.12.01",
+        \\ "plugins":[
+        \\   {"name":"p","platforms":{"linux-x64":{"path":"lib/linux-x64/libp.so","sha256":"aa"},
+        \\                            "windows-x64":{"path":"lib/windows-x64/p.dll","sha256":"bb"}}},
+        \\   {"name":"foreign","platforms":{"darwin-arm64":{"path":"lib/darwin-arm64/libf.dylib","sha256":"cc"}}}]}
+    ;
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    // Two declared, but only one has a binary this platform can load. The foreign entry must
+    // be dropped rather than substituted, which is the bug the "only entry" fallback caused.
+    const on_windows = try parseManifest(arena.allocator(), json, "windows-x64");
+    try std.testing.expectEqual(@as(usize, 2), on_windows.declared_plugins);
+    try std.testing.expectEqual(@as(usize, 1), on_windows.plugins.len);
+    try std.testing.expectEqualStrings(
+        "lib/windows-x64/p.dll",
+        on_windows.plugins[0].path,
+    );
+    const on_linux = try parseManifest(arena.allocator(), json, "linux-x64");
+    try std.testing.expectEqualStrings("lib/linux-x64/libp.so", on_linux.plugins[0].path);
+
+    // A bundle that only ships another platform resolves to no provider at all; the loader
+    // turns that into a clear "built for another platform" error.
+    const elsewhere = try parseManifest(arena.allocator(), json, "riscv64-linux");
+    try std.testing.expectEqual(@as(usize, 0), elsewhere.plugins.len);
+    try std.testing.expectEqual(@as(usize, 2), elsewhere.declared_plugins);
+}
+
 test "platformKey is stable and non-empty" {
     var buffer: [64]u8 = undefined;
     const key = try platformKey(&buffer);
@@ -491,16 +556,31 @@ test "parseManifest resolves the host platform entry" {
     try std.testing.expect(std.mem.indexOf(u8, config, "\"thread_safe\":true") != null);
 }
 
-test "parseManifest falls back to a single-platform bundle" {
+test "a bare path on the plugin entry is accepted without a platform map" {
+    // Bundles that ship one binary may skip the platform map entirely; this is the only
+    // form that is allowed to ignore the host, because it makes no platform claim.
     const text =
         \\{"schema":"nexaloid.domain.release.v1","name":"x","version":"1.0.0",
         \\ "dict":{"path":"dict/x.tsv"},
         \\ "plugins":[{"name":"p","artifact":"entity/x.nxbmes",
-        \\ "platforms":{"some-other-platform":{"path":"lib/p.dll","sha256":"cc"}}}]}
+        \\ "path":"lib/p.dll","sha256":"cc"}]}
     ;
     var manifest = try parseManifest(std.testing.allocator, text, "windows-x64");
     defer manifest.deinit();
     try std.testing.expectEqualStrings("lib/p.dll", manifest.plugins[0].path);
+}
+
+test "a platform map that misses the host is not substituted" {
+    // Regression: the old loader fell back to "the only declared entry", so a bundle built
+    // for another platform was loaded anyway and failed with a bare plugin error.
+    const text =
+        \\{"schema":"nexaloid.domain.release.v1","name":"x","version":"1.0.0",
+        \\ "plugins":[{"name":"p","platforms":{"some-other-platform":{"path":"lib/p.dll","sha256":"cc"}}}]}
+    ;
+    var manifest = try parseManifest(std.testing.allocator, text, "windows-x64");
+    defer manifest.deinit();
+    try std.testing.expectEqual(@as(usize, 0), manifest.plugins.len);
+    try std.testing.expectEqual(@as(usize, 1), manifest.declared_plugins);
 }
 
 test "parseManifest rejects the wrong schema and malformed json" {
