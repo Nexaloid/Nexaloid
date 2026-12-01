@@ -20,7 +20,7 @@ const trie_mod = @import("lexicon/trie.zig");
 const allocator = std.heap.c_allocator;
 const dict_magic_v4 = "NXDICT1\x00";
 const dict_magic_v5 = "NXDICT2\x00";
-const runtime_version = "0.1.37";
+const runtime_version = "1.0.0";
 
 const NxStatus = enum(c_int) {
     ok = 0,
@@ -95,6 +95,20 @@ pub const NxEngine = struct {
 
 export fn nx_runtime_version() callconv(.c) [*:0]const u8 {
     return runtime_version;
+}
+
+/// Whether this binary satisfies a declared core requirement.
+///
+/// Every binding used to re-implement the rule, and they had drifted (Python and Zig agreed
+/// on "same major.minor" while Rust compared full strings). This is now the only definition,
+/// so a package or bundle cannot disagree with the runtime about what "compatible" means.
+///
+/// `required` accepts `>=1.0,<2` or a bare minimum such as `1.0.0`; see
+/// `plugin/bundle.zig` for the exact grammar. Unparseable input returns 1 (compatible) so a
+/// malformed metadata string cannot brick an otherwise working install.
+export fn nx_core_satisfies(required: ?[*:0]const u8) callconv(.c) c_int {
+    const text = required orelse return 1;
+    return @intFromBool(bundle_mod.coreCompatible(runtime_version, std.mem.span(text)));
 }
 
 export fn nx_pos_tag_name(pos_id: u16) callconv(.c) ?[*:0]const u8 {

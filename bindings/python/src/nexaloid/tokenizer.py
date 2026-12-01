@@ -172,6 +172,30 @@ def runtime_version() -> str:
     return _LIB.nx_runtime_version().decode("utf-8", "replace")
 
 
+# The package is date-versioned, so its number says when it was built rather than what it
+# works with. Compatibility is this range, and the native core decides it so the four
+# bindings cannot drift apart.
+SUPPORTED_CORE = ">=1.0,<2"
+
+
+def core_satisfies(required: str = SUPPORTED_CORE) -> bool:
+    """Whether the loaded native core satisfies `required`.
+
+    Accepts `">=1.0,<2"` or a bare minimum such as `"1.0.0"`. Delegates to the native
+    implementation, which is the only place the rule is defined.
+    """
+    return _LIB.nx_core_satisfies(required.encode("utf-8")) != 0
+
+
+def require_core(required: str = SUPPORTED_CORE) -> None:
+    if core_satisfies(required):
+        return
+    raise NexaloidError(
+        f"native runtime {runtime_version()} does not satisfy {required}; "
+        "install a nexaloid build that supports this core, or downgrade the core"
+    )
+
+
 # Runtime candidate scores. The release manifest is the source of truth (it is
 # regenerated with the artifact and `check_nxhmm.py` fails if it disagrees with the
 # plugin's compiled-in defaults), so the binding must not invent its own constants.
@@ -423,6 +447,8 @@ _LIB.nx_load_domain_bundle.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.
 _LIB.nx_load_domain_bundle.restype = ctypes.c_int
 _LIB.nx_runtime_version.argtypes = []
 _LIB.nx_runtime_version.restype = ctypes.c_char_p
+_LIB.nx_core_satisfies.argtypes = [ctypes.c_char_p]
+_LIB.nx_core_satisfies.restype = ctypes.c_int
 _LIB.nx_plugin_count.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_uint32)]
 _LIB.nx_plugin_count.restype = ctypes.c_int
 _LIB.nx_plugin_metadata_at.argtypes = [ctypes.c_void_p, ctypes.c_uint32, ctypes.POINTER(_NxPluginMetadata)]

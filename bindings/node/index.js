@@ -151,8 +151,32 @@ function entityPluginConfig(artifact = entityArtifactPath) {
   });
 }
 
+// The package is date-versioned, so its number says when it was built rather than what it
+// works with. Compatibility is this range, and the native core decides it.
+const SUPPORTED_CORE = ">=1.0,<2";
+
+function coreSatisfies(required = SUPPORTED_CORE) {
+  return native.coreSatisfies(required);
+}
+
+function runtimeVersion() {
+  return native.runtimeVersion();
+}
+
+function requireCore(required = SUPPORTED_CORE) {
+  if (coreSatisfies(required)) return;
+  throw new Error(
+    `native runtime ${runtimeVersion()} does not satisfy ${required}; ` +
+      "install a @nexaloid/nexaloid build that supports this core, or downgrade the core"
+  );
+}
+
 module.exports = {
   Tokenizer,
+  SUPPORTED_CORE,
+  coreSatisfies,
+  runtimeVersion,
+  requireCore,
   hmmArtifactPath,
   hmmManifestPath,
   hmmManifest: () => JSON.parse(fs.readFileSync(hmmManifestPath, "utf8")),

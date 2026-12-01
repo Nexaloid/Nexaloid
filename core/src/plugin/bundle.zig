@@ -80,15 +80,73 @@ pub const Version = struct {
     }
 };
 
-/// Mirrors the Python loader in `domainkit`: a bundle is compatible when the running core is
-/// on the same major.minor line and is not older than the declared requirement. A
-/// development build is always accepted so local work is not blocked by release metadata.
+/// A required core version, expressed either as a bare minimum (`1.0.0`) or as an explicit
+/// range (`>=1.0,<2`).
+pub const Requirement = struct {
+    min: Version,
+    max_exclusive: ?Version,
+
+    /// Parse a requirement string.
+    ///
+    /// The `>=x,<y` form is preferred and is what new bundles publish. A bare version is
+    /// still accepted and means "this major line, at least this version": before 1.0 the
+    /// compatibility line was major.minor, from 1.0 onward semver promises the whole major.
+    pub fn parse(text: []const u8) ?Requirement {
+        const trimmed = std.mem.trim(u8, text, " \t\r\n");
+        if (trimmed.len == 0) return null;
+
+        if (std.mem.indexOf(u8, trimmed, ">=") != null or std.mem.indexOf(u8, trimmed, "<") != null) {
+            var minimum: ?Version = null;
+            var maximum: ?Version = null;
+            var parts = std.mem.splitScalar(u8, trimmed, ',');
+            while (parts.next()) |raw| {
+                const part = std.mem.trim(u8, raw, " \t");
+                if (part.len == 0) continue;
+                if (std.mem.startsWith(u8, part, ">=")) {
+                    minimum = Version.parse(part[2..]) orelse return null;
+                } else if (std.mem.startsWith(u8, part, "<=")) {
+                    // An inclusive upper bound is expressed as the next patch of the same
+                    // line; refusing it keeps the two forms from disagreeing subtly.
+                    return null;
+                } else if (std.mem.startsWith(u8, part, "<")) {
+                    maximum = Version.parse(part[1..]) orelse return null;
+                } else if (std.mem.startsWith(u8, part, "=")) {
+                    const exact = Version.parse(part[1..]) orelse return null;
+                    minimum = exact;
+                    maximum = .{ .major = exact.major, .minor = exact.minor, .patch = exact.patch + 1 };
+                } else {
+                    return null;
+                }
+            }
+            const min = minimum orelse return null;
+            return .{ .min = min, .max_exclusive = maximum };
+        }
+
+        const min = Version.parse(trimmed) orelse return null;
+        return .{ .min = min, .max_exclusive = .{ .major = min.major + 1, .minor = 0, .patch = 0 } };
+    }
+
+    pub fn satisfies(self: Requirement, actual: Version) bool {
+        if (!actual.atLeast(self.min)) return false;
+        if (self.max_exclusive) |limit| {
+            // Exclusive: reaching the bound is already out of range.
+            if (actual.atLeast(limit)) return false;
+        }
+        return true;
+    }
+};
+
+/// Whether a running core version satisfies a declared requirement.
+///
+/// This is the single definition of the rule. A development build always passes so local
+/// work is not blocked by release metadata; unparseable declarations are ignored rather
+/// than failing the load, because a malformed compat string must not brick an install whose
+/// artifact and provider are otherwise fine.
 pub fn coreCompatible(actual_text: []const u8, required_text: []const u8) bool {
     if (std.mem.indexOf(u8, actual_text, "dev") != null) return true;
-    const required = Version.parse(required_text) orelse return true;
+    const requirement = Requirement.parse(required_text) orelse return true;
     const actual = Version.parse(actual_text) orelse return true;
-    if (actual.major != required.major or actual.minor != required.minor) return false;
-    return actual.atLeast(required);
+    return requirement.satisfies(actual);
 }
 
 /// Platform key used to select a provider binary, matching the directory names used by the
@@ -345,17 +403,44 @@ pub fn readFile(allocator: std.mem.Allocator, path: [*:0]const u8) ![]u8 {
     return data;
 }
 
-test "core compatibility mirrors the domain loader rule" {
+test "a bare requirement means the whole major line from that version" {
+    // Before 1.0 the compatibility line was major.minor; from 1.0 semver promises the major.
+    try std.testing.expect(coreCompatible("1.0.0", "1.0.0"));
+    try std.testing.expect(coreCompatible("1.4.2", "1.0.0"));
+    try std.testing.expect(!coreCompatible("1.0.0", "1.4.2"));
+    try std.testing.expect(!coreCompatible("2.0.0", "1.0.0"));
+    // A 0.x declaration keeps its old meaning: another major is incompatible.
+    try std.testing.expect(!coreCompatible("1.0.0", "0.1.35"));
+}
+
+test "an explicit range is honoured on both bounds" {
+    try std.testing.expect(coreCompatible("1.0.0", ">=1.0,<2"));
+    try std.testing.expect(coreCompatible("1.9.3", ">=1.0,<2"));
+    try std.testing.expect(!coreCompatible("2.0.0", ">=1.0,<2"));
+    try std.testing.expect(!coreCompatible("0.9.0", ">=1.0,<2"));
+    try std.testing.expect(coreCompatible("1.2.0", ">=1.1,<1.3"));
+    try std.testing.expect(!coreCompatible("1.3.0", ">=1.1,<1.3"));
+    // Whitespace around bounds is tolerated because metadata is hand-edited.
+    try std.testing.expect(coreCompatible("1.0.0", " >=1.0 , <2 "));
+    // Malformed declarations are ignored rather than failing a load.
+    try std.testing.expect(coreCompatible("1.0.0", ">="));
+    try std.testing.expect(coreCompatible("1.0.0", "<=1.5"));
+}
+
+test "a legacy bare requirement keeps its meaning for the 0.x line" {
     try std.testing.expect(coreCompatible("0.1.37", "0.1.35"));
     try std.testing.expect(coreCompatible("0.1.37", "0.1.37"));
     try std.testing.expect(!coreCompatible("0.1.34", "0.1.35"));
-    // Different major.minor is rejected even when numerically newer.
-    try std.testing.expect(!coreCompatible("0.8.1", "0.1.35"));
-    try std.testing.expect(!coreCompatible("0.2.0", "0.1.35"));
+    // A bare 0.x requirement covers the 0.x major line, so a later 0.x patch satisfies it,
+    // while 1.0 does not - which is what makes 1.0 the clean break for old bundles.
+    try std.testing.expect(coreCompatible("0.8.1", "0.1.35"));
+    try std.testing.expect(!coreCompatible("1.0.0", "0.1.35"));
     // A development build never blocks on release metadata.
     try std.testing.expect(coreCompatible("0.1.37-dev", "0.9.0"));
+    try std.testing.expect(coreCompatible("1.0.0-dev", ">=9.0,<10"));
     // Unparseable declarations are ignored rather than failing the load.
     try std.testing.expect(coreCompatible("0.1.37", "not-a-version"));
+    try std.testing.expect(coreCompatible("1.0.0", ""));
 }
 
 test "platformKey is stable and non-empty" {

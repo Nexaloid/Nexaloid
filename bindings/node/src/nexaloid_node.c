@@ -483,6 +483,51 @@ static napi_value tokenizer_clear_rules(napi_env env, napi_callback_info info) {
   return return_undefined(env);
 }
 
+/* Report whether the linked native core satisfies a declared requirement.
+   Delegates to nx_core_satisfies so the Node binding cannot disagree with the other
+   bindings about what "compatible" means. */
+static napi_value core_satisfies(napi_env env, napi_callback_info info) {
+  size_t argc = 1;
+  napi_value argv[1];
+  if (!check_napi(env, napi_get_cb_info(env, info, &argc, argv, NULL, NULL), "failed to read arguments")) {
+    return NULL;
+  }
+  if (argc < 1) {
+    napi_throw_type_error(env, NULL, "coreSatisfies(required) requires a version string");
+    return NULL;
+  }
+  size_t length = 0;
+  if (!check_napi(env, napi_get_value_string_utf8(env, argv[0], NULL, 0, &length), "required must be a string")) {
+    return NULL;
+  }
+  char *buffer = (char *)malloc(length + 1);
+  if (buffer == NULL) {
+    napi_throw_error(env, NULL, "out of memory");
+    return NULL;
+  }
+  size_t copied = 0;
+  if (!check_napi(env, napi_get_value_string_utf8(env, argv[0], buffer, length + 1, &copied), "required must be a string")) {
+    free(buffer);
+    return NULL;
+  }
+  int satisfied = nx_core_satisfies(buffer);
+  free(buffer);
+  napi_value result;
+  if (!check_napi(env, napi_get_boolean(env, satisfied != 0, &result), "failed to build result")) {
+    return NULL;
+  }
+  return result;
+}
+
+static napi_value runtime_version(napi_env env, napi_callback_info info) {
+  (void)info;
+  napi_value result;
+  if (!check_napi(env, napi_create_string_utf8(env, nx_runtime_version(), NAPI_AUTO_LENGTH, &result), "failed to build version")) {
+    return NULL;
+  }
+  return result;
+}
+
 static napi_value init(napi_env env, napi_value exports) {
   napi_property_descriptor methods[] = {
     {"tokenize", NULL, tokenizer_tokenize, NULL, NULL, NULL, napi_default, NULL},
@@ -506,6 +551,18 @@ static napi_value init(napi_env env, napi_value exports) {
   if (!check_napi(env, napi_set_named_property(env, exports, "Tokenizer", ctor), "failed to export Tokenizer class")) {
     (void)napi_delete_reference(env, tokenizer_ctor);
     tokenizer_ctor = NULL;
+    return NULL;
+  }
+  if (!check_napi(env, napi_create_function(env, "coreSatisfies", NAPI_AUTO_LENGTH, core_satisfies, NULL, &ctor), "failed to build coreSatisfies")) {
+    return NULL;
+  }
+  if (!check_napi(env, napi_set_named_property(env, exports, "coreSatisfies", ctor), "failed to export coreSatisfies")) {
+    return NULL;
+  }
+  if (!check_napi(env, napi_create_function(env, "runtimeVersion", NAPI_AUTO_LENGTH, runtime_version, NULL, &ctor), "failed to build runtimeVersion")) {
+    return NULL;
+  }
+  if (!check_napi(env, napi_set_named_property(env, exports, "runtimeVersion", ctor), "failed to export runtimeVersion")) {
     return NULL;
   }
   return exports;

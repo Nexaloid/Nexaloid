@@ -100,7 +100,7 @@ def main() -> int:
             "name": "nexaloid-test-domain",
             "domain": "testdomain",
             "version": "0.1.0",
-            "compat": {"core": runtime_version(), "plugin_abi": 2, "artifact_format": "nxbmes.v3"},
+            "compat": {"core": ">=1.0,<2", "plugin_abi": 2, "artifact_format": "nxbmes.v3"},
             "dict": {"path": "dict/testdomain.tsv", "terms": 2, "sha256": sha256(dict_path)},
             "entity": {"path": f"entity/{artifact.name}", "sha256": sha256(artifact), "min_margin": 35.0},
             "plugins": [

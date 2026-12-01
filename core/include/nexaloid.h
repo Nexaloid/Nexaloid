@@ -119,6 +119,17 @@ typedef void (*NxBatchTokenCallback)(
 /* Return the native runtime semantic version. The static string must not be freed. */
 const char *nx_runtime_version(void);
 
+/* Report whether this binary satisfies a declared core requirement.
+
+   `required` accepts an explicit range (">=1.0,<2") or a bare minimum ("1.0.0", meaning the
+   whole major line from that version). Returns 1 when satisfied and 0 when not; unparseable
+   input returns 1 so malformed metadata cannot block an otherwise working install.
+
+   This is the only definition of the compatibility rule. Bindings and domain loaders call
+   it instead of re-implementing the comparison - they had drifted, with Python and Zig
+   agreeing on "same major.minor" while Rust compared full version strings. */
+int nx_core_satisfies(const char *required);
+
 /* Return the stable POS tag name for a token's pos_id, or NULL when unknown.
    The static string must not be freed. */
 const char *nx_pos_tag_name(uint16_t pos_id);

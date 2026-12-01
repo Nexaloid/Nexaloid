@@ -66,8 +66,8 @@ inherits = "release"
     (root / "src" / "main.rs").write_text(
         r'''use nexaloid::{
     bundled_entity_artifact_path, bundled_entity_plugin_path,
-    bundled_hmm_artifact_path, bundled_hmm_plugin_path, runtime_version, Mode, Source,
-    Tokenizer, VERSION,
+    bundled_hmm_artifact_path, bundled_hmm_plugin_path, core_satisfies, runtime_version,
+    Mode, Source, Tokenizer, SUPPORTED_CORE, VERSION,
 };
 
 fn main() {
@@ -89,7 +89,13 @@ fn main() {
         );
     }
     assert_eq!(nexaloid_sys::bundled_native_dir(), root);
-    assert_eq!(runtime_version().unwrap(), VERSION);
+    // The crate is date-versioned and the core is semantic, so equality is no longer the
+    // contract; the running core has to fall inside the range the crate declares.
+    let core = runtime_version().unwrap();
+    assert!(
+        core_satisfies(SUPPORTED_CORE),
+        "native runtime {core} is outside {SUPPORTED_CORE}"
+    );
 
     let mut tokenizer = Tokenizer::new_default().unwrap();
     let base = tokenizer
@@ -125,7 +131,7 @@ fn main() {
         .unwrap()
         .iter()
         .any(|token| token.text == "欧盟委员会" && token.source == Source::Plugin));
-    println!("portable runtime smoke passed: {VERSION}");
+    println!("portable runtime smoke passed: core {core}, crate {VERSION}");
 }
 ''',
         encoding="utf-8",
