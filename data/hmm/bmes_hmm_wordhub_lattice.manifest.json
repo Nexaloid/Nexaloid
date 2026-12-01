@@ -1,5 +1,5 @@
 {
-  "artifact": "data/releases/hmm/bmes_hmm_wordhub_lattice.nxhmm",
+  "artifact": "F:/Code/03_OpenCode/Nexaloid/NexaloidHMM/data/releases/hmm/bmes_hmm_wordhub_lattice.nxhmm",
   "artifact_format": "nxhmm.v1",
   "artifact_sha256": "2e2050050dd8dd541de7533c478b5e02b07251ff4ecda284eb3353fc27312dab",
   "compressed_lexicon_bytes": 73245,
@@ -10,17 +10,114 @@
     "max_word_len": 10,
     "unknown_penalty": -4.0
   },
+  "decoder_notes": {
+    "header_informational_fields": [
+      "max_word_len",
+      "lexicon_bonus",
+      "unknown_penalty"
+    ],
+    "plugin": "nxhmm.v1 header carries the lattice decoder params; the runtime CandidateProvider plugin only reads max_unknown_len and scores edges with the runtime block above.",
+    "quality": "manifest[\"quality\"] is the Python lattice decoder, not the runtime. The runtime plugin baseline lives in Nexaloid's HMM audit."
+  },
   "emission_size": 3576,
   "inputs": {
-    "lexicon": "data/tasks/unk_hmm/lexicon_wordhub.txt",
+    "lexicon": "F:/Code/03_OpenCode/Nexaloid/NexaloidHMM/data/tasks/unk_hmm/lexicon_wordhub.txt",
     "lexicon_sha256": "780d4e6b777dc02f7ae055ee76803c6b263ef35828cb937f07f4b8faa19e57e4",
-    "model": "data/tasks/unk_hmm/bmes_hmm_wordhub.json",
+    "model": "F:/Code/03_OpenCode/Nexaloid/NexaloidHMM/data/tasks/unk_hmm/bmes_hmm_wordhub.json",
     "model_sha256": "e5214acede7df1e6babc5430a23f1adc23366e43805878057231b8b8c5e45def"
   },
   "lexicon_size": 10779,
   "model_schema": "nexaloid.hmm_bmes.v2",
   "name": "bmes_hmm_wordhub_lattice",
   "quality": {
+    "dropout": {
+      "droppable_words": 479,
+      "droppable_words_over_cap": 223,
+      "eval": "F:/Code/03_OpenCode/Nexaloid/NexaloidHMM/data/tasks/unk_hmm/eval_wordhub.tsv",
+      "max_unknown_len": 2,
+      "model": "F:/Code/03_OpenCode/Nexaloid/NexaloidHMM/data/tasks/unk_hmm/bmes_hmm_wordhub.json",
+      "runs": [
+        {
+          "dropped_occurrences": 1755,
+          "dropped_words": 479,
+          "exact": 166,
+          "lexicon_size": 10300,
+          "over_cap_recovered": 0,
+          "rate": 1.0,
+          "recovered": 1497,
+          "recovery": 0.853,
+          "recovery_by_word_length": {
+            "10": {
+              "rate": 0.0,
+              "recovered": 0,
+              "total": 1
+            },
+            "2": {
+              "rate": 0.9894,
+              "recovered": 1497,
+              "total": 1513
+            },
+            "3": {
+              "rate": 0.0,
+              "recovered": 0,
+              "total": 97
+            },
+            "4": {
+              "rate": 0.0,
+              "recovered": 0,
+              "total": 120
+            },
+            "5": {
+              "rate": 0.0,
+              "recovered": 0,
+              "total": 12
+            },
+            "6": {
+              "rate": 0.0,
+              "recovered": 0,
+              "total": 6
+            },
+            "7": {
+              "rate": 0.0,
+              "recovered": 0,
+              "total": 4
+            },
+            "8": {
+              "rate": 0.0,
+              "recovered": 0,
+              "total": 2
+            }
+          },
+          "seed": 0,
+          "token_f1": 0.7775,
+          "total": 400,
+          "two_char_recovery": 0.9894
+        }
+      ],
+      "schema": "nexaloid.hmm_dropout.v1",
+      "structurally_unrecoverable": [
+        "一汽轿车",
+        "一目了然",
+        "上市公司",
+        "不可忽视",
+        "不折不扣",
+        "不知不觉",
+        "不知所措",
+        "不绝于耳",
+        "不翼而飞",
+        "世界卫生组织",
+        "丝绸之路",
+        "中央军委",
+        "中级人民法院",
+        "丹尼尔",
+        "主任医师",
+        "久而久之",
+        "云南省",
+        "交警支队",
+        "人事部",
+        "人民医院"
+      ]
+    },
     "lattice_badcases": {
       "boundary_f1": 1.0,
       "passed": 16,
@@ -33,6 +130,25 @@
       "token_f1": 1.0,
       "total": 400
     },
+    "lexicon_coverage": {
+      "badcases": {
+        "case_full_coverage": 0.9375,
+        "cases_fully_covered": 15,
+        "cases_total": 16,
+        "expected_words": 79,
+        "word_overlap": 0.987342,
+        "words_in_lexicon": 78
+      },
+      "heldout": {
+        "case_full_coverage": 0.9225,
+        "cases_fully_covered": 369,
+        "cases_total": 400,
+        "expected_words": 1786,
+        "word_overlap": 0.982643,
+        "words_in_lexicon": 1755
+      },
+      "lexicon_size": 10779
+    },
     "pure_badcases": {
       "boundary_f1": 1.0,
       "passed": 16,
@@ -44,6 +160,151 @@
       "passed": 303,
       "token_f1": 0.9147414741474148,
       "total": 400
+    }
+  },
+  "released": "2026-12-01",
+  "runtime": {
+    "abi_version": 2,
+    "hmm_score": -14.0,
+    "lexicon_score": -5.0,
+    "plugin_version": "2026.12.01"
+  },
+  "runtime_plugin_baseline": {
+    "artifact": "data/hmm/bmes_hmm_wordhub_lattice.nxhmm",
+    "artifact_sha256": "2e2050050dd8dd541de7533c478b5e02b07251ff4ecda284eb3353fc27312dab",
+    "cases": "F:/Code/03_OpenCode/Nexaloid/NexaloidHMM/data/tasks/unk_hmm/eval_wordhub.tsv",
+    "channel_attribution": {
+      "both": {
+        "boundary_f1": 0.974396,
+        "exact": 332,
+        "token_f1": 0.940946,
+        "total": 400
+      },
+      "hmm_marginal_token_f1": 0.0,
+      "hmm_only": {
+        "boundary_f1": 0.951074,
+        "exact": 296,
+        "token_f1": 0.903598,
+        "total": 400
+      },
+      "lexicon_only": {
+        "boundary_f1": 0.974396,
+        "exact": 332,
+        "token_f1": 0.940946,
+        "total": 400
+      }
+    },
+    "core_version": "1.0.0",
+    "decoder": "nexaloid_plugin_hmm_lattice CandidateProvider (runtime)",
+    "eval_sha256": "3719110a5452b9b902894c758bcfb0d80896f203a8b55be92355fb75d5cffecd",
+    "generated": "2026-12-01",
+    "hmm_score": -14.0,
+    "lexicon_dropout": {
+      "attribution": {
+        "both": {
+          "boundary_f1": 0.95275,
+          "exact": 296,
+          "token_f1": 0.90484,
+          "total": 400
+        },
+        "hmm_marginal_token_f1": 0.019773,
+        "hmm_only": {
+          "boundary_f1": 0.951074,
+          "exact": 296,
+          "token_f1": 0.903598,
+          "total": 400
+        },
+        "lexicon_only": {
+          "boundary_f1": 0.943765,
+          "exact": 273,
+          "token_f1": 0.885067,
+          "total": 400
+        }
+      },
+      "droppable_words": 479,
+      "dropped_words": 479,
+      "rate": 1.0,
+      "seed": 0
+    },
+    "lexicon_score": -5.0,
+    "runtime": {
+      "boundary_f1": 0.974396,
+      "exact": 332,
+      "hmm_score": -14.0,
+      "token_f1": 0.940946,
+      "total": 400
+    },
+    "schema": "nexaloid.hmm_runtime_baseline.v1",
+    "score_matrix": [
+      {
+        "boundary_f1": 0.974396,
+        "exact": 332,
+        "hmm_score": -14.0,
+        "token_f1": 0.940946,
+        "total": 400
+      }
+    ],
+    "without_plugin": {
+      "boundary_f1": 0.94212,
+      "exact": 273,
+      "token_f1": 0.88386,
+      "total": 400
+    }
+  },
+  "runtime_real_baseline": {
+    "artifact": "data/hmm/bmes_hmm_wordhub_lattice.nxhmm",
+    "artifact_sha256": "2e2050050dd8dd541de7533c478b5e02b07251ff4ecda284eb3353fc27312dab",
+    "cases": "../NexaloidHMM/data/tasks/unk_hmm/eval_real.tsv",
+    "channel_attribution": {
+      "both": {
+        "boundary_f1": 0.955399,
+        "exact": 7,
+        "token_f1": 0.876087,
+        "total": 36
+      },
+      "hmm_marginal_token_f1": -0.061283,
+      "hmm_only": {
+        "boundary_f1": 0.963048,
+        "exact": 14,
+        "token_f1": 0.897216,
+        "total": 36
+      },
+      "lexicon_only": {
+        "boundary_f1": 0.977528,
+        "exact": 19,
+        "token_f1": 0.93737,
+        "total": 36
+      }
+    },
+    "core_version": "1.0.0",
+    "decoder": "nexaloid_plugin_hmm_lattice CandidateProvider (runtime)",
+    "eval_sha256": "78d96157c4db3817e77f95131ac8a03129afc9895169cb9b225aae3f5c3beb69",
+    "generated": "2026-12-01",
+    "hmm_score": -14.0,
+    "lexicon_dropout": null,
+    "lexicon_score": -5.0,
+    "runtime": {
+      "boundary_f1": 0.955399,
+      "exact": 7,
+      "hmm_score": -14.0,
+      "token_f1": 0.876087,
+      "total": 36
+    },
+    "schema": "nexaloid.hmm_runtime_baseline.v1",
+    "score_matrix": [
+      {
+        "boundary_f1": 0.955399,
+        "exact": 7,
+        "hmm_score": -14.0,
+        "token_f1": 0.876087,
+        "total": 36
+      }
+    ],
+    "without_plugin": {
+      "boundary_f1": 0.983425,
+      "exact": 23,
+      "token_f1": 0.953751,
+      "total": 36
     }
   },
   "schema": "nexaloid.hmm_manifest.v1",
