@@ -11,6 +11,8 @@ const c = if (builtin.os.tag == .windows) @cImport({
 });
 
 const abi_version = 2;
+// Date-versioned: providers are not registry packages, so the readable form is used.
+const plugin_version = "2026.12.01";
 const candidate_provider_kind = 1;
 const artifact_magic = "NXBMES01";
 const dict_magic = "NXDICT1\x00";
@@ -433,8 +435,15 @@ const Model = struct {
     entity_gate: EntityGate,
     pair_features: NgramTable,
     triple_features: NgramTable,
+    /// Decompressed lexicon blobs for nxbmes.v3. v2 artifacts point straight into the
+    /// mapping instead, so these stay null there.
+    owned_blobs: [2]?[]u8 = .{ null, null },
 
     fn deinit(self: *Model) void {
+        for (&self.owned_blobs) |*blob| {
+            if (blob.*) |data| allocator.free(data);
+            blob.* = null;
+        }
         self.proposal_gate.deinit();
         self.entity.deinit();
         self.general.deinit();
@@ -566,34 +575,70 @@ fn initLexiconWeights(model: *const Model, prefix: []const u8) LexiconWeights {
 
 const Plugin = struct {
     model: Model,
-    scratch: Scratch = .{},
     score_per_char: f32,
     edge_penalty: f32,
     min_margin: f32,
     min_chars: u32,
     max_chars: u32,
     flags: u16,
+    // Every field above is immutable after init and the model is read-only, so the
+    // provider can declare `thread_safe` and let the host run batch workers in
+    // parallel. Decoder scratch is per call now (see SegmentScratch); it used to live
+    // here, which made concurrent calls race.
 };
 
-const Scratch = struct {
-    emissions: std.ArrayListUnmanaged(Weights) = .empty,
-    back: std.ArrayListUnmanaged([state_count]u8) = .empty,
-    tags: std.ArrayListUnmanaged(u8) = .empty,
-    lexicon_masks: std.ArrayListUnmanaged(u32) = .empty,
+/// Upper bound the core hands a provider in one call (nexaloid_ffi.zig max_segment_chars).
+/// Runs at or below this size use stack storage, so the hot path allocates nothing.
+const max_stack_segment = 512;
 
-    fn resize(self: *Scratch, len: usize) !void {
-        try self.emissions.resize(allocator, len);
-        try self.back.resize(allocator, len);
-        try self.tags.resize(allocator, len);
-        try self.lexicon_masks.resize(allocator, len);
+/// Per-call decoder scratch. Owned by the call frame, never by the plugin instance.
+const SegmentScratch = struct {
+    emissions: []Weights,
+    back: [][state_count]u8,
+    tags: []u8,
+    lexicon_masks: []u32,
+
+    fn acquire(len: usize, stack: *StackScratch) !SegmentScratch {
+        if (len <= max_stack_segment) {
+            return .{
+                .emissions = stack.emissions[0..len],
+                .back = stack.back[0..len],
+                .tags = stack.tags[0..len],
+                .lexicon_masks = stack.lexicon_masks[0..len],
+            };
+        }
+        // Direct or future callers may pass longer input; fall back to a per-call heap
+        // allocation rather than shared state, which keeps the provider thread-safe.
+        const emissions = try allocator.alloc(Weights, len);
+        errdefer allocator.free(emissions);
+        const back = try allocator.alloc([state_count]u8, len);
+        errdefer allocator.free(back);
+        const tags = try allocator.alloc(u8, len);
+        errdefer allocator.free(tags);
+        const lexicon_masks = try allocator.alloc(u32, len);
+        return .{
+            .emissions = emissions,
+            .back = back,
+            .tags = tags,
+            .lexicon_masks = lexicon_masks,
+        };
     }
 
-    fn deinit(self: *Scratch) void {
-        self.lexicon_masks.deinit(allocator);
-        self.tags.deinit(allocator);
-        self.back.deinit(allocator);
-        self.emissions.deinit(allocator);
+    fn release(self: SegmentScratch) void {
+        // Stack storage is not freed; heap storage is only allocated above the cap.
+        if (self.emissions.len <= max_stack_segment) return;
+        allocator.free(self.lexicon_masks);
+        allocator.free(self.tags);
+        allocator.free(self.back);
+        allocator.free(self.emissions);
     }
+};
+
+const StackScratch = struct {
+    emissions: [max_stack_segment]Weights = undefined,
+    back: [max_stack_segment][state_count]u8 = undefined,
+    tags: [max_stack_segment]u8 = undefined,
+    lexicon_masks: [max_stack_segment]u32 = undefined,
 };
 
 const MappedFile = struct {
@@ -635,7 +680,6 @@ export fn nx_plugin_init(config_json: ?[*:0]const u8, out_plugin: *?*anyopaque) 
 
 export fn nx_plugin_free(plugin_ptr: ?*anyopaque) void {
     const plugin: *Plugin = @ptrCast(@alignCast(plugin_ptr orelse return));
-    plugin.scratch.deinit();
     plugin.model.deinit();
     allocator.destroy(plugin);
 }
@@ -646,9 +690,21 @@ export fn nx_plugin_get_info(plugin_ptr: ?*anyopaque, out_info: ?*NxPluginInfo) 
     info.* = .{
         .abi_version = abi_version,
         .name = "entity_bmes_plugin",
-        .version = "0.2.0",
+        .version = plugin_version,
         .kind = candidate_provider_kind,
     };
+    return 0;
+}
+
+// Static defaults for the provider's tunable keys. Exported so callers can discover the
+// schema instead of reading it out of a README; the artifact path and thread_safe are
+// supplied by the host and are deliberately absent.
+const default_config_json =
+    "{\"score_per_char\":3.0,\"edge_penalty\":10.0,\"min_margin\":35.0," ++
+    "\"min_chars\":2,\"max_chars\":64,\"flags\":4}";
+
+export fn nx_plugin_default_config_json(out_json: *?[*:0]const u8) c_int {
+    out_json.* = default_config_json;
     return 0;
 }
 
@@ -674,7 +730,6 @@ fn initPlugin(config_z: [*:0]const u8) !*Plugin {
     const plugin = try allocator.create(Plugin);
     plugin.* = .{
         .model = model,
-        .scratch = .{},
         .score_per_char = config.score_per_char,
         .edge_penalty = config.edge_penalty,
         .min_margin = config.min_margin,
@@ -737,14 +792,29 @@ fn loadModel(path_z: [*:0]const u8) !Model {
     const pair_count = readU32(data, &offset) orelse return error.BadArtifact;
     const triple_capacity = readU32(data, &offset) orelse return error.BadArtifact;
     const triple_count = readU32(data, &offset) orelse return error.BadArtifact;
-    if (version != 2 or record_size != @sizeOf(FeatureRecord) or max_word_len < 2 or
+    if (version != 2 and version != 3) return error.BadArtifact;
+    if (record_size != @sizeOf(FeatureRecord) or max_word_len < 2 or
         gate_capacity < 2 or !std.math.isPowerOfTwo(gate_capacity) or gate_count > gate_capacity or
         entity_gate_count == 0 or entity_gate_min_chars < 2 or
         pair_capacity < 2 or !std.math.isPowerOfTwo(pair_capacity) or pair_count > pair_capacity / 2 or
         triple_capacity < 2 or !std.math.isPowerOfTwo(triple_capacity) or triple_count > triple_capacity / 2) return error.BadArtifact;
     const features = sliceAs(FeatureRecord, data, &offset, feature_count) orelse return error.BadArtifact;
-    const general_data = sliceBytes(data, &offset, general_len) orelse return error.BadArtifact;
-    const entity_data = sliceBytes(data, &offset, entity_len) orelse return error.BadArtifact;
+
+    // v3 stores each lexicon blob as [u64 raw_len][zlib bytes] and keeps the header layout
+    // unchanged, so only these two sections differ from v2. Lexicons are ~87% of the
+    // artifact, which is why compressing them is where the size actually comes from.
+    const general_stored = sliceBytes(data, &offset, general_len) orelse return error.BadArtifact;
+    const entity_stored = sliceBytes(data, &offset, entity_len) orelse return error.BadArtifact;
+    var owned_blobs: [2]?[]u8 = .{ null, null };
+    errdefer for (&owned_blobs) |*blob| if (blob.*) |owned| allocator.free(owned);
+    const general_data = if (version >= 3) blk: {
+        owned_blobs[0] = try inflateBlob(general_stored);
+        break :blk owned_blobs[0].?;
+    } else general_stored;
+    const entity_data = if (version >= 3) blk: {
+        owned_blobs[1] = try inflateBlob(entity_stored);
+        break :blk owned_blobs[1].?;
+    } else entity_stored;
     const gate_slots = sliceAs(u64, data, &offset, gate_capacity) orelse return error.BadArtifact;
     const pair_keys = sliceAs(u64, data, &offset, pair_capacity) orelse return error.BadArtifact;
     const triple_keys = sliceAs(u64, data, &offset, triple_capacity) orelse return error.BadArtifact;
@@ -795,10 +865,43 @@ fn loadModel(path_z: [*:0]const u8) !Model {
         .entity_gate = EntityGate.init(entity),
         .pair_features = .{ .keys = pair_keys, .weights = pair_features },
         .triple_features = .{ .keys = triple_keys, .weights = triple_features },
+        .owned_blobs = owned_blobs,
     };
     model.fixed = initFixedFeatures(&model);
     model.char_features = try initCharFeatureIndex(&model);
     return model;
+}
+
+/// Upper bound on one decompressed lexicon blob, so a corrupt length prefix cannot ask for
+/// an arbitrary allocation.
+const max_blob_bytes: u64 = 1 << 30;
+
+/// Decode one nxbmes.v3 lexicon section:
+///   [u32 raw_len][u32 compressed_len][zlib bytes][padding to 8]
+/// Both lengths are explicit, so the padding that keeps the following u64 tables aligned is
+/// never fed to the decompressor.
+fn inflateBlob(blob: []const u8) ![]u8 {
+    if (blob.len < 12) return error.BadArtifact;
+    const raw_len = std.mem.readInt(u32, blob[0..4], .little);
+    const compressed_len = std.mem.readInt(u32, blob[4..8], .little);
+    if (raw_len == 0 or raw_len > max_blob_bytes) return error.BadArtifact;
+    if (compressed_len == 0 or @as(usize, compressed_len) > blob.len - 8) return error.BadArtifact;
+    const expected: usize = @intCast(raw_len);
+
+    var input: std.Io.Reader = .fixed(blob[8 .. 8 + compressed_len]);
+    var output: std.Io.Writer.Allocating = .init(allocator);
+    errdefer output.deinit();
+    var window: [std.compress.flate.max_window_len]u8 = undefined;
+    var decoder: std.compress.flate.Decompress = .init(&input, .zlib, &window);
+    _ = decoder.reader.streamRemaining(&output.writer) catch return error.BadArtifact;
+    const raw = try output.toOwnedSlice();
+    // A size mismatch means the section was truncated or tampered with; every DAT offset
+    // downstream depends on this length being exact.
+    if (raw.len != expected) {
+        allocator.free(raw);
+        return error.BadArtifact;
+    }
+    return raw;
 }
 
 fn parseDict(data: []const u8) !Dict {
@@ -867,10 +970,12 @@ fn provideSegment(
     const segment = chars[segment_start..segment_end];
     if (!hasInferenceProposal(&plugin.model, chars, segment_start, segment_end)) return;
 
-    try plugin.scratch.resize(segment.len);
-    const emissions = plugin.scratch.emissions.items;
-    const back = plugin.scratch.back.items;
-    const lexicon_masks = plugin.scratch.lexicon_masks.items;
+    var stack = StackScratch{};
+    const scratch = try SegmentScratch.acquire(segment.len, &stack);
+    defer scratch.release();
+    const emissions = scratch.emissions;
+    const back = scratch.back;
+    const lexicon_masks = scratch.lexicon_masks;
     var left_class = charClass(chars, @as(isize, @intCast(segment_start)) - 1);
     var current_class = charClass(chars, @intCast(segment_start));
     for (emissions, 0..) |*scores, local_index| {
@@ -910,7 +1015,7 @@ fn provideSegment(
             final_score = score;
         }
     }
-    const tags = plugin.scratch.tags.items;
+    const tags = scratch.tags;
     tags[tags.len - 1] = @intCast(final_state);
     var position = tags.len - 1;
     while (position > 0) : (position -= 1) tags[position - 1] = back[position][tags[position]];

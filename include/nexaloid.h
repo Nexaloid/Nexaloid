@@ -119,6 +119,17 @@ typedef void (*NxBatchTokenCallback)(
 /* Return the native runtime semantic version. The static string must not be freed. */
 const char *nx_runtime_version(void);
 
+/* Report whether this binary satisfies a declared core requirement.
+
+   `required` accepts an explicit range (">=1.0,<2") or a bare minimum ("1.0.0", meaning the
+   whole major line from that version). Returns 1 when satisfied and 0 when not; unparseable
+   input returns 1 so malformed metadata cannot block an otherwise working install.
+
+   This is the only definition of the compatibility rule. Bindings and domain loaders call
+   it instead of re-implementing the comparison - they had drifted, with Python and Zig
+   agreeing on "same major.minor" while Rust compared full version strings. */
+int nx_core_satisfies(const char *required);
+
 /* Return the stable POS tag name for a token's pos_id, or NULL when unknown.
    The static string must not be freed. */
 const char *nx_pos_tag_name(uint16_t pos_id);
@@ -158,6 +169,60 @@ NxStatus nx_clear_rules(NxEngine *engine);
 /* Load a CandidateProvider plugin dynamic library into an engine.
    config_json may be NULL. Loaded plugins are released by nx_engine_free. */
 NxStatus nx_load_plugin(NxEngine *engine, const char *plugin_path, const char *config_json);
+
+/* Provider metadata for an already-loaded plugin.  */
+typedef struct {
+    uint32_t abi_version;
+    /* Owned by the plugin; valid until the engine is freed. */
+    const char *name;
+    const char *version;
+    uint32_t kind;
+    /* 1 when the plugin was loaded with "thread_safe": true. */
+    uint32_t thread_safe;
+} NxPluginMetadata;
+
+/* Number of providers loaded on this engine. */
+NxStatus nx_plugin_count(NxEngine *engine, uint32_t *out_count);
+
+/* Metadata of the provider at `index` (0-based, load order). */
+NxStatus nx_plugin_metadata_at(NxEngine *engine, uint32_t index, NxPluginMetadata *out_metadata);
+
+/* The provider's declared default config as JSON, or NULL when it declares none.
+
+   Providers export this as the optional symbol `nx_plugin_default_config_json`, which
+   makes their tunable keys discoverable. Before it existed the only way to learn that a
+   provider wants `min_margin` or `hmm_score` was to read its README, which is why callers
+   ended up hardcoding per-plugin config schemas.
+
+   The returned string is owned by the plugin and stays valid until the engine is freed.
+   It contains defaults only: values the host must resolve (the artifact path) and flags
+   the host decides (thread_safe) are not part of it. */
+NxStatus nx_plugin_default_config_at(NxEngine *engine, uint32_t index, const char **out_json);
+
+/* Load a published domain release bundle in one call.
+
+   The bundle is a directory containing `release.json` plus the domain dictionary
+   and entity artifacts it names. This reads that manifest, verifies the running
+   core against `compat.core`, loads the domain dictionary with
+   NX_SOURCE_DOMAIN_DICT provenance, and loads each provider the bundle declares
+   using the config it carries (the artifact path is resolved for the caller).
+
+   It replaces the previous manual sequence: open release.json, work out which
+   provider binary to use, guess the provider's private config keys, and hand-write
+   the JSON. Bundle-relative paths may use '/' on any platform.
+
+   options_json may be NULL and accepts:
+     {"verify": true|false}   verify declared SHA-256 values (default true)
+     {"plugins": true|false}  load providers; false loads only the dictionary
+     {"dict": true|false}     load the domain dictionary (default true)
+
+   Partial success is not rolled back: a dictionary loaded before a failing
+   provider stays loaded, matching nx_load_plugin's behaviour. */
+NxStatus nx_load_domain_bundle(
+    NxEngine *engine,
+    const char *release_dir,
+    const char *options_json
+);
 
 /* Tokenize one UTF-8 byte slice, at most NX_MAX_INPUT_BYTES bytes. text does
    not need to be NUL-terminated.
