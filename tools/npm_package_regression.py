@@ -48,7 +48,7 @@ def main() -> None:
         script = (
             "const fs = require('node:fs');"
             "const path = require('node:path');"
-            "const { Tokenizer, entityArtifactPath, entityManifest, entityManifestPath, entityPluginConfig, entityPluginPath, hmmArtifactPath, hmmManifestPath, hmmPluginConfig, hmmPluginPath } = require('@nexaloid/nexaloid');"
+            "const { Tokenizer, entityArtifactPath, entityManifest, entityManifestPath, entityPluginConfig, entityPluginPath, hmmArtifactPath, hmmManifest, hmmManifestPath, hmmPluginConfig, hmmPluginPath } = require('@nexaloid/nexaloid');"
             "if (!fs.existsSync(hmmArtifactPath)) throw new Error(hmmArtifactPath);"
             "if (!fs.existsSync(hmmManifestPath)) throw new Error(hmmManifestPath);"
             "if (!fs.existsSync(hmmPluginPath)) throw new Error(hmmPluginPath);"
