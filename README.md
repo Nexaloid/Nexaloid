@@ -2,7 +2,7 @@
 
 This branch tracks the latest released Nexaloid ZIG entry files.
 
-Version: core-v1.0.1
+Version: core-v1.0.2
 
 ## Use
 
