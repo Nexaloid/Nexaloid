@@ -283,6 +283,33 @@ size_t nx_token_batch_text_count(const NxTokenBatch *batch);
 const NxTokenSpan *nx_token_batch_spans(const NxTokenBatch *batch);
 void nx_token_batch_free(NxTokenBatch *batch);
 
+/* Text-only batch: every token's text in one NUL-separated UTF-8 buffer.
+
+   The flat batch still costs a foreign caller one struct walk per token. With this layout the
+   whole batch arrives as one buffer, so a runtime copies it once, decodes it once, and splits
+   on NUL - turning an O(tokens) language-level loop into two bulk operations.
+
+   Input containing a NUL byte is rejected: token text never contains NUL, and a separator that
+   can appear inside a field is not a separator. Spans index into the token sequence. */
+typedef struct NxTokenTextBatch NxTokenTextBatch;
+
+NxStatus nx_tokenize_batch_text_blob(
+    NxEngine *engine,
+    const char *const *texts,
+    const size_t *text_lens,
+    size_t text_count,
+    NxMode mode,
+    uint32_t thread_count,
+    NxTokenTextBatch **out_batch
+);
+
+size_t nx_token_text_blob_size(const NxTokenTextBatch *batch);
+const char *nx_token_text_blob(const NxTokenTextBatch *batch);
+size_t nx_token_text_blob_token_count(const NxTokenTextBatch *batch);
+size_t nx_token_text_blob_text_count(const NxTokenTextBatch *batch);
+const NxTokenSpan *nx_token_text_blob_spans(const NxTokenTextBatch *batch);
+void nx_token_text_blob_free(NxTokenTextBatch *batch);
+
 /* Reload a user dictionary overlay. Not safe to run concurrently with any
    operation on the same engine. Text and NXDICT inputs are capped at 512 MiB;
    text lines are capped at 1 MiB. Validation is transactional: an error leaves

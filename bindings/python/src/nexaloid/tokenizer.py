@@ -506,6 +506,29 @@ _LIB.nx_token_batch_spans.argtypes = [ctypes.c_void_p]
 _LIB.nx_token_batch_spans.restype = ctypes.POINTER(_NxTokenSpan)
 _LIB.nx_token_batch_free.argtypes = [ctypes.c_void_p]
 _LIB.nx_token_batch_free.restype = None
+_LIB.nx_tokenize_batch_text_blob.argtypes = [
+    ctypes.c_void_p,
+    ctypes.POINTER(ctypes.c_char_p),
+    ctypes.POINTER(ctypes.c_size_t),
+    ctypes.c_size_t,
+    ctypes.c_int,
+    ctypes.c_uint32,
+    ctypes.POINTER(ctypes.c_void_p),
+]
+_LIB.nx_tokenize_batch_text_blob.restype = ctypes.c_int
+_LIB.nx_token_text_blob_size.argtypes = [ctypes.c_void_p]
+_LIB.nx_token_text_blob_size.restype = ctypes.c_size_t
+_LIB.nx_token_text_blob.argtypes = [ctypes.c_void_p]
+_LIB.nx_token_text_blob.restype = ctypes.POINTER(ctypes.c_char)
+_LIB.nx_token_text_blob_token_count.argtypes = [ctypes.c_void_p]
+_LIB.nx_token_text_blob_token_count.restype = ctypes.c_size_t
+_LIB.nx_token_text_blob_text_count.argtypes = [ctypes.c_void_p]
+_LIB.nx_token_text_blob_text_count.restype = ctypes.c_size_t
+_LIB.nx_token_text_blob_spans.argtypes = [ctypes.c_void_p]
+_LIB.nx_token_text_blob_spans.restype = ctypes.POINTER(_NxTokenSpan)
+_LIB.nx_token_text_blob_free.argtypes = [ctypes.c_void_p]
+_LIB.nx_token_text_blob_free.restype = None
+
 
 _LIB.nx_add_word.argtypes = [
     ctypes.c_void_p,
@@ -912,28 +935,46 @@ class Tokenizer:
     ) -> list[list[str]]:
         """Tokenize many texts and return only their token text.
 
-        The fast path for indexing, statistics or piping into another stage: no ``Token``
-        objects are built. On the benchmark corpus this is roughly twice the throughput of
-        :meth:`tokenize_batch` because it avoids one frozen dataclass per token.
+        The fast path for indexing, statistics or piping into another stage. The core lays the
+        whole batch into one NUL-separated buffer, so this costs one copy, one decode and one
+        split rather than a Python-level loop over every token.
         """
         with self._lock:
             self._ensure_open()
             if not texts:
                 return []
             encoded = [text.encode("utf-8") for text in texts]
-
-            def convert(raws, spans, view, _token_count):
-                out: list[list[str]] = []
-                for index, raw in enumerate(raws):
-                    start, count = spans[index]
-                    row: list[str] = []
-                    for offset in range(count):
-                        token = view[start + offset]
-                        row.append(raw[token.start_byte : token.end_byte].decode("utf-8"))
-                    out.append(row)
-                return out
-
-            return self._with_flat_batch(encoded, mode, thread_count, convert)
+            if any(b"\x00" in item for item in encoded):
+                raise NexaloidError(
+                    "tokenize_batch_texts rejects input containing NUL: it is the token separator"
+                )
+            text_array = (ctypes.c_char_p * len(encoded))(*encoded)
+            len_array = (ctypes.c_size_t * len(encoded))(*(len(item) for item in encoded))
+            handle = ctypes.c_void_p()
+            self._check(
+                _LIB.nx_tokenize_batch_text_blob(
+                    self._engine,
+                    text_array,
+                    len_array,
+                    len(encoded),
+                    int(mode),
+                    max(0, int(thread_count)),
+                    ctypes.byref(handle),
+                )
+            )
+            try:
+                size = int(_LIB.nx_token_text_blob_size(handle))
+                text_count = int(_LIB.nx_token_text_blob_text_count(handle))
+                span_ptr = _LIB.nx_token_text_blob_spans(handle)
+                spans = [(int(span_ptr[i].start), int(span_ptr[i].count)) for i in range(text_count)]
+                if size == 0:
+                    return [[] for _ in encoded]
+                data = ctypes.string_at(_LIB.nx_token_text_blob(handle), size)
+                # Every token is NUL-terminated, so the final split element is the empty tail.
+                flat = data.decode("utf-8").split("\x00")[:-1]
+                return [flat[start : start + count] for start, count in spans]
+            finally:
+                _LIB.nx_token_text_blob_free(handle)
 
     def _with_flat_batch(self, encoded, mode, thread_count, consume):
         """Run one flat batch call, hand the raw view to ``consume``, then release the handle.

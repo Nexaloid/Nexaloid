@@ -20,7 +20,7 @@ const trie_mod = @import("lexicon/trie.zig");
 const allocator = std.heap.c_allocator;
 const dict_magic_v4 = "NXDICT1\x00";
 const dict_magic_v5 = "NXDICT2\x00";
-const runtime_version = "1.0.2";
+const runtime_version = "1.0.3";
 
 const NxStatus = enum(c_int) {
     ok = 0,
@@ -105,6 +105,15 @@ const NxTokenBatch = struct {
 const NxTokenSpan = extern struct {
     start: u32,
     count: u32,
+};
+
+/// A whole batch's token text in one NUL-separated UTF-8 buffer.
+const NxTokenTextBatch = struct {
+    allocator: std.mem.Allocator,
+    blob: []u8,
+    spans: []NxTokenSpan,
+    text_count: usize,
+    token_count: usize,
 };
 
 export fn nx_runtime_version() callconv(.c) [*:0]const u8 {
@@ -606,6 +615,128 @@ export fn nx_token_batch_spans(batch: ?*const NxTokenBatch) callconv(.c) ?[*]con
 export fn nx_token_batch_free(batch: ?*NxTokenBatch) callconv(.c) void {
     const value = batch orelse return;
     if (value.tokens.len > 0) value.allocator.free(value.tokens);
+    if (value.spans.len > 0) value.allocator.free(value.spans);
+    value.allocator.destroy(value);
+}
+
+/// Tokenize a batch and lay every token's text into one NUL-separated UTF-8 blob.
+///
+/// The flat batch above removes the callback, but a binding still walks 190k structs to slice
+/// and decode each token. With this layout the whole batch arrives as one buffer: a caller
+/// copies it once, decodes it once, and splits on NUL in its own runtime, which is where the
+/// remaining order-of-magnitude difference came from.
+///
+/// Token text never contains NUL: input carrying a NUL byte is rejected, because a separator
+/// that can appear inside a field is not a separator.
+export fn nx_tokenize_batch_text_blob(
+    engine: ?*NxEngine,
+    texts: ?[*]const ?[*]const u8,
+    text_lens: ?[*]const usize,
+    text_count: usize,
+    mode: c_int,
+    thread_count: u32,
+    out_batch: ?*?*NxTokenTextBatch,
+) callconv(.c) NxStatus {
+    const out = out_batch orelse return .invalid_config;
+    out.* = null;
+    const ptr = engine orelse return .invalid_config;
+    const text_ptrs = texts orelse return .invalid_config;
+    const lens = text_lens orelse return .invalid_config;
+    if (!abiLengthValid(text_count)) return .invalid_config;
+    for (0..text_count) |i| {
+        const text = text_ptrs[i] orelse return .invalid_config;
+        if (!abiLengthValid(lens[i])) return .invalid_config;
+        if (std.mem.indexOfScalar(u8, text[0..lens[i]], 0) != null) return .invalid_config;
+    }
+    const checked_mode = modeFromAbi(mode) orelse return .invalid_config;
+
+    const batch = ptr.allocator.create(NxTokenTextBatch) catch return .out_of_memory;
+    errdefer ptr.allocator.destroy(batch);
+    batch.* = .{
+        .allocator = ptr.allocator,
+        .blob = &.{},
+        .spans = &.{},
+        .text_count = text_count,
+        .token_count = 0,
+    };
+
+    if (text_count > 0) {
+        const results = ptr.allocator.alloc(BatchResult, text_count) catch return .out_of_memory;
+        defer {
+            for (results) |*result| result.tokens.deinit(ptr.allocator);
+            ptr.allocator.free(results);
+        }
+        for (results) |*result| result.* = .{};
+
+        const status = fillBatchResults(ptr, text_ptrs, lens, results, checked_mode, thread_count);
+        if (status != .ok) return status;
+
+        var token_count: usize = 0;
+        var blob_bytes: usize = 0;
+        for (results) |*result| {
+            token_count += result.tokens.items.len;
+            for (result.tokens.items) |token| {
+                blob_bytes += token.end_byte - token.start_byte + 1;
+            }
+        }
+
+        const spans = ptr.allocator.alloc(NxTokenSpan, text_count) catch return .out_of_memory;
+        errdefer ptr.allocator.free(spans);
+        const blob = ptr.allocator.alloc(u8, blob_bytes) catch return .out_of_memory;
+
+        var cursor: usize = 0;
+        var token_index: usize = 0;
+        for (results, 0..) |*result, index| {
+            spans[index] = .{ .start = @intCast(token_index), .count = @intCast(result.tokens.items.len) };
+            const bytes = (text_ptrs[index] orelse return .invalid_config)[0..lens[index]];
+            for (result.tokens.items) |token| {
+                const piece = bytes[token.start_byte..token.end_byte];
+                @memcpy(blob[cursor..][0..piece.len], piece);
+                cursor += piece.len;
+                blob[cursor] = 0;
+                cursor += 1;
+                token_index += 1;
+            }
+        }
+        batch.blob = blob;
+        batch.spans = spans;
+        batch.token_count = token_count;
+    }
+
+    out.* = batch;
+    return .ok;
+}
+
+export fn nx_token_text_blob_size(batch: ?*const NxTokenTextBatch) callconv(.c) usize {
+    const value = batch orelse return 0;
+    return value.blob.len;
+}
+
+export fn nx_token_text_blob(batch: ?*const NxTokenTextBatch) callconv(.c) ?[*]const u8 {
+    const value = batch orelse return null;
+    if (value.blob.len == 0) return null;
+    return value.blob.ptr;
+}
+
+export fn nx_token_text_blob_token_count(batch: ?*const NxTokenTextBatch) callconv(.c) usize {
+    const value = batch orelse return 0;
+    return value.token_count;
+}
+
+export fn nx_token_text_blob_text_count(batch: ?*const NxTokenTextBatch) callconv(.c) usize {
+    const value = batch orelse return 0;
+    return value.text_count;
+}
+
+export fn nx_token_text_blob_spans(batch: ?*const NxTokenTextBatch) callconv(.c) ?[*]const NxTokenSpan {
+    const value = batch orelse return null;
+    if (value.spans.len == 0) return null;
+    return value.spans.ptr;
+}
+
+export fn nx_token_text_blob_free(batch: ?*NxTokenTextBatch) callconv(.c) void {
+    const value = batch orelse return;
+    if (value.blob.len > 0) value.allocator.free(value.blob);
     if (value.spans.len > 0) value.allocator.free(value.spans);
     value.allocator.destroy(value);
 }
