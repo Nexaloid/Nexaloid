@@ -20,7 +20,7 @@ const trie_mod = @import("lexicon/trie.zig");
 const allocator = std.heap.c_allocator;
 const dict_magic_v4 = "NXDICT1\x00";
 const dict_magic_v5 = "NXDICT2\x00";
-const runtime_version = "1.0.0";
+const runtime_version = "1.0.1";
 
 const NxStatus = enum(c_int) {
     ok = 0,
