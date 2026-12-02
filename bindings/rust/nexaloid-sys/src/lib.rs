@@ -75,9 +75,8 @@ pub fn runtime_version_ptr() -> *const c_char {
 
 pub fn core_satisfies(required: &str) -> bool {
     // Delegate to the native implementation instead of comparing versions here: this is the
-    // only place the compatibility rule is defined, so the Rust side cannot drift from the
-    // Python, Node or domain-loader behaviour the way it did before (this crate used to
-    // require an exact string match against the native version).
+    // only place the rule is defined, so the Rust side cannot drift from Python, Node or the
+    // domain loader the way it did when it required an exact string match.
     let Ok(required) = std::ffi::CString::new(required) else {
         return true;
     };
@@ -245,6 +244,20 @@ pub type NxTokenCallback = Option<
     ),
 >;
 
+/// Opaque batch handle returned by `nx_tokenize_batch_alloc`.
+#[repr(C)]
+pub struct NxTokenBatch {
+    _private: [u8; 0],
+}
+
+/// Where one input landed inside a batch's flat token array.
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct NxTokenSpan {
+    pub start: u32,
+    pub count: u32,
+}
+
 #[cfg_attr(windows, link(name = "nexaloid"))]
 #[cfg_attr(not(windows), link(name = "nexaloid", kind = "static"))]
 extern "C" {
@@ -281,6 +294,20 @@ extern "C" {
         plugin_path: *const c_char,
         config_json: *const c_char,
     ) -> NxStatus;
+    pub fn nx_tokenize_batch_alloc(
+        engine: *mut NxEngine,
+        texts: *const *const c_char,
+        text_lens: *const usize,
+        text_count: usize,
+        mode: NxMode,
+        thread_count: u32,
+        out_batch: *mut *mut NxTokenBatch,
+    ) -> NxStatus;
+    pub fn nx_token_batch_token_count(batch: *const NxTokenBatch) -> usize;
+    pub fn nx_token_batch_tokens(batch: *const NxTokenBatch) -> *const NxToken;
+    pub fn nx_token_batch_text_count(batch: *const NxTokenBatch) -> usize;
+    pub fn nx_token_batch_spans(batch: *const NxTokenBatch) -> *const NxTokenSpan;
+    pub fn nx_token_batch_free(batch: *mut NxTokenBatch);
     pub fn nx_add_word(
         engine: *mut NxEngine,
         word: *const c_char,

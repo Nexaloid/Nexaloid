@@ -376,6 +376,68 @@ impl Tokenizer {
         })?;
         Ok(out)
     }
+
+    /// Tokenize many texts, optionally across `threads` workers (0 lets the core decide).
+    ///
+    /// Uses the flat batch entry point rather than the per-token callback: one call, one
+    /// allocation to release, and tokens are converted here without a language transition per
+    /// token. Output order matches the input order.
+    pub fn tokenize_batch(
+        &self,
+        texts: &[&str],
+        mode: Mode,
+        threads: u32,
+    ) -> Result<Vec<Vec<Token>>, Error> {
+        if texts.is_empty() {
+            return Ok(Vec::new());
+        }
+        let pointers: Vec<*const c_char> = texts.iter().map(|text| text.as_ptr().cast()).collect();
+        let lengths: Vec<usize> = texts.iter().map(|text| text.len()).collect();
+        let mut batch: *mut sys::NxTokenBatch = std::ptr::null_mut();
+        check(unsafe {
+            sys::nx_tokenize_batch_alloc(
+                self.engine,
+                pointers.as_ptr(),
+                lengths.as_ptr(),
+                texts.len(),
+                mode.into(),
+                threads,
+                &mut batch,
+            )
+        })?;
+        if batch.is_null() {
+            return Err(Error {
+                status: sys::NxStatus::Internal,
+                message: "batch tokenize returned no handle".to_string(),
+            });
+        }
+
+        let mut rows: Vec<Vec<Token>> = Vec::with_capacity(texts.len());
+        unsafe {
+            let token_count = sys::nx_token_batch_token_count(batch);
+            let tokens = sys::nx_token_batch_tokens(batch);
+            let spans = sys::nx_token_batch_spans(batch);
+            for (index, text) in texts.iter().enumerate() {
+                let span = *spans.add(index);
+                let mut row = Vec::with_capacity(span.count as usize);
+                for offset in 0..span.count as usize {
+                    let token = &*tokens.add(span.start as usize + offset);
+                    row.push(token_from(*token, text));
+                }
+                rows.push(row);
+            }
+            debug_assert_eq!(token_count, spans_add(spans, texts.len()));
+            sys::nx_token_batch_free(batch);
+        }
+        Ok(rows)
+    }
+}
+
+/// Total tokens covered by a span table, used only by the debug assertion above.
+unsafe fn spans_add(spans: *const sys::NxTokenSpan, count: usize) -> usize {
+    (0..count)
+        .map(|index| (*spans.add(index)).count as usize)
+        .sum()
 }
 
 fn path_to_cstring(field: &str, path: &Path) -> Result<CString, Error> {
@@ -420,11 +482,16 @@ unsafe extern "C" fn on_token(
 ) {
     let token = *token;
     let ctx = &mut *(user_data as *mut CallbackCtx<'_>);
+    ctx.out.push(token_from(token, ctx.text));
+}
+
+/// Convert one raw token, slicing its text out of the input it came from.
+fn token_from(token: sys::NxToken, text: &str) -> Token {
     let start = token.start_byte as usize;
     let end = token.end_byte as usize;
     // Core guarantees token byte offsets are UTF-8 boundaries for the original input.
-    ctx.out.push(Token {
-        text: ctx.text[start..end].to_string(),
+    Token {
+        text: text[start..end].to_string(),
         start_byte: token.start_byte,
         end_byte: token.end_byte,
         start_char: token.start_char,
@@ -434,7 +501,7 @@ unsafe extern "C" fn on_token(
         source: Source::from_raw(token.source),
         flags: token.flags,
         score: token.score,
-    });
+    }
 }
 
 fn check(status: sys::NxStatus) -> Result<(), Error> {
@@ -484,6 +551,28 @@ mod tests {
         let missing = runtime_version_from_ptr(std::ptr::null())
             .expect_err("missing runtime version symbol must fail");
         assert!(missing.message.contains("outdated Nexaloid library"));
+    }
+
+    #[test]
+    fn batch_matches_per_text_results() {
+        let texts = ["南京市长江大桥", "我们在日本东京做RAG中文检索实验", "他来到了网易杭研大厦"];
+        let tokenizer = Tokenizer::new_default().unwrap();
+        for threads in [1u32, 4] {
+            let batch = tokenizer.tokenize_batch(&texts, Mode::Accurate, threads).unwrap();
+            assert_eq!(batch.len(), texts.len(), "one row per input");
+            for (index, text) in texts.iter().enumerate() {
+                let single = tokenizer.tokenize(text, Mode::Accurate).unwrap();
+                let batched = &batch[index];
+                assert_eq!(batched.len(), single.len(), "{text} token count at {threads} threads");
+                for (left, right) in batched.iter().zip(single.iter()) {
+                    assert_eq!(left.text, right.text);
+                    assert_eq!(left.start_byte, right.start_byte);
+                    assert_eq!(left.source, right.source);
+                }
+            }
+        }
+        // An empty batch must not touch the engine.
+        assert!(tokenizer.tokenize_batch(&[], Mode::Accurate, 0).unwrap().is_empty());
     }
 
     #[test]
