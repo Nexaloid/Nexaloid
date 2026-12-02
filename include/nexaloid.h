@@ -308,6 +308,14 @@ const char *nx_token_text_blob(const NxTokenTextBatch *batch);
 size_t nx_token_text_blob_token_count(const NxTokenTextBatch *batch);
 size_t nx_token_text_blob_text_count(const NxTokenTextBatch *batch);
 const NxTokenSpan *nx_token_text_blob_spans(const NxTokenTextBatch *batch);
+
+/* Start offset of every token inside the blob, with one extra entry holding the blob length.
+
+   A caller that wants token text without allocating a string per token reads these offsets and
+   slices lazily - the same amount of work a C consumer does, which is what makes the call cost
+   comparable across languages. */
+const uint32_t *nx_token_text_blob_offsets(const NxTokenTextBatch *batch);
+
 void nx_token_text_blob_free(NxTokenTextBatch *batch);
 
 /* Reload a user dictionary overlay. Not safe to run concurrently with any
