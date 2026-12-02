@@ -59,6 +59,13 @@ _CALLBACK = ctypes.CFUNCTYPE(
 )
 
 
+class _NxTokenSpan(ctypes.Structure):
+    _fields_ = [
+        ("start", ctypes.c_uint32),
+        ("count", ctypes.c_uint32),
+    ]
+
+
 class _NxPluginMetadata(ctypes.Structure):
     _fields_ = [
         ("abi_version", ctypes.c_uint32),
@@ -479,6 +486,27 @@ _LIB.nx_tokenize_batch.argtypes = [
     ctypes.c_void_p,
 ]
 _LIB.nx_tokenize_batch.restype = ctypes.c_int
+_LIB.nx_tokenize_batch_alloc.argtypes = [
+    ctypes.c_void_p,
+    ctypes.POINTER(ctypes.c_char_p),
+    ctypes.POINTER(ctypes.c_size_t),
+    ctypes.c_size_t,
+    ctypes.c_int,
+    ctypes.c_uint32,
+    ctypes.POINTER(ctypes.c_void_p),
+]
+_LIB.nx_tokenize_batch_alloc.restype = ctypes.c_int
+_LIB.nx_token_batch_token_count.argtypes = [ctypes.c_void_p]
+_LIB.nx_token_batch_token_count.restype = ctypes.c_size_t
+_LIB.nx_token_batch_tokens.argtypes = [ctypes.c_void_p]
+_LIB.nx_token_batch_tokens.restype = ctypes.c_void_p
+_LIB.nx_token_batch_text_count.argtypes = [ctypes.c_void_p]
+_LIB.nx_token_batch_text_count.restype = ctypes.c_size_t
+_LIB.nx_token_batch_spans.argtypes = [ctypes.c_void_p]
+_LIB.nx_token_batch_spans.restype = ctypes.POINTER(_NxTokenSpan)
+_LIB.nx_token_batch_free.argtypes = [ctypes.c_void_p]
+_LIB.nx_token_batch_free.restype = None
+
 _LIB.nx_add_word.argtypes = [
     ctypes.c_void_p,
     ctypes.c_char_p,
@@ -835,58 +863,109 @@ class Tokenizer:
         mode: Mode = Mode.ACCURATE,
         thread_count: int = 0,
     ) -> list[list[Token]]:
+        """Tokenize many texts, optionally across ``thread_count`` workers (0 = core decides).
+
+        The batch is fetched through the flat ABI: one call, one handle, and the tokens are
+        converted here instead of receiving a callback per token. When only the token text is
+        needed, :meth:`tokenize_batch_texts` skips the object construction.
+        """
         with self._lock:
             self._ensure_open()
+            if not texts:
+                return []
             encoded = [text.encode("utf-8") for text in texts]
-            text_array = (ctypes.c_char_p * len(encoded))(*encoded)
-            len_array = (ctypes.c_size_t * len(encoded))(*(len(item) for item in encoded))
-            out: list[list[Token]] = [[] for _ in encoded]
-            callback_error: BaseException | None = None
 
-            @_BATCH_CALLBACK
-            def on_token(index, token_ptr, text_ptr, text_len, user_data):
-                nonlocal callback_error
-                del text_ptr, text_len, user_data
-                if callback_error is not None:
-                    return
-                try:
-                    # Core emits batch callbacks in input order after worker threads finish.
-                    raw = encoded[index]
-                    token = token_ptr.contents
-                    part = raw[token.start_byte : token.end_byte].decode("utf-8")
-                    if token.source == 2 and token.score <= _DELETED_WORD_SCORE:
-                        _append_deleted_fallback(out[index], part, token)
-                        return
-                    out[index].append(
-                        Token(
-                            text=part,
-                            start_byte=token.start_byte,
-                            end_byte=token.end_byte,
-                            start_char=token.start_char,
-                            end_char=token.end_char,
-                            pos=_pos_name(int(token.pos_id)),
-                            source=_SOURCES.get(token.source, "unknown"),
-                            score=float(token.score),
-                            flags=int(token.flags),
+            def convert(raws, spans, view, _token_count):
+                out: list[list[Token]] = []
+                for index, raw in enumerate(raws):
+                    start, count = spans[index]
+                    row: list[Token] = []
+                    for offset in range(count):
+                        token = view[start + offset]
+                        part = raw[token.start_byte : token.end_byte].decode("utf-8")
+                        if token.source == 2 and token.score <= _DELETED_WORD_SCORE:
+                            _append_deleted_fallback(row, part, token)
+                            continue
+                        row.append(
+                            Token(
+                                text=part,
+                                start_byte=token.start_byte,
+                                end_byte=token.end_byte,
+                                start_char=token.start_char,
+                                end_char=token.end_char,
+                                pos=_pos_name(int(token.pos_id)),
+                                source=_SOURCES.get(token.source, "unknown"),
+                                score=float(token.score),
+                                flags=int(token.flags),
+                            )
                         )
-                    )
-                except BaseException as exc:
-                    callback_error = exc
+                    out.append(row)
+                return out
 
-            status = _LIB.nx_tokenize_batch(
+            return self._with_flat_batch(encoded, mode, thread_count, convert)
+
+    def tokenize_batch_texts(
+        self,
+        texts: list[str] | tuple[str, ...],
+        mode: Mode = Mode.ACCURATE,
+        thread_count: int = 0,
+    ) -> list[list[str]]:
+        """Tokenize many texts and return only their token text.
+
+        The fast path for indexing, statistics or piping into another stage: no ``Token``
+        objects are built. On the benchmark corpus this is roughly twice the throughput of
+        :meth:`tokenize_batch` because it avoids one frozen dataclass per token.
+        """
+        with self._lock:
+            self._ensure_open()
+            if not texts:
+                return []
+            encoded = [text.encode("utf-8") for text in texts]
+
+            def convert(raws, spans, view, _token_count):
+                out: list[list[str]] = []
+                for index, raw in enumerate(raws):
+                    start, count = spans[index]
+                    row: list[str] = []
+                    for offset in range(count):
+                        token = view[start + offset]
+                        row.append(raw[token.start_byte : token.end_byte].decode("utf-8"))
+                    out.append(row)
+                return out
+
+            return self._with_flat_batch(encoded, mode, thread_count, convert)
+
+    def _with_flat_batch(self, encoded, mode, thread_count, consume):
+        """Run one flat batch call, hand the raw view to ``consume``, then release the handle.
+
+        ``consume`` must finish reading before it returns: the token array is core-owned memory
+        that becomes invalid once the handle is freed, and a ctypes pointer does not keep its
+        owner alive.
+        """
+        text_array = (ctypes.c_char_p * len(encoded))(*encoded)
+        len_array = (ctypes.c_size_t * len(encoded))(*(len(item) for item in encoded))
+        handle = ctypes.c_void_p()
+        self._check(
+            _LIB.nx_tokenize_batch_alloc(
                 self._engine,
                 text_array,
                 len_array,
                 len(encoded),
                 int(mode),
                 max(0, int(thread_count)),
-                on_token,
-                None,
+                ctypes.byref(handle),
             )
-            if callback_error is not None:
-                raise callback_error
-            self._check(status)
-            return out
+        )
+        try:
+            text_count = int(_LIB.nx_token_batch_text_count(handle))
+            token_count = int(_LIB.nx_token_batch_token_count(handle))
+            span_ptr = _LIB.nx_token_batch_spans(handle)
+            token_ptr = _LIB.nx_token_batch_tokens(handle)
+            spans = [(int(span_ptr[i].start), int(span_ptr[i].count)) for i in range(text_count)]
+            view = ctypes.cast(token_ptr, ctypes.POINTER(_NxToken)) if token_count else None
+            return consume(encoded, spans, view, token_count)
+        finally:
+            _LIB.nx_token_batch_free(handle)
 
     def _token_texts(self, text: str, mode: Mode, HMM: bool = False) -> list[str]:
         with self._lock:

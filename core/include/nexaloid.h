@@ -254,6 +254,35 @@ NxStatus nx_tokenize_batch(
     void *user_data
 );
 
+/* Batch result handle: one flat token array plus a span per input.
+
+   nx_tokenize_batch invokes the caller once per token, which a foreign-function caller pays
+   for with a language transition each time. This entry point does the work once and hands
+   back contiguous storage, so a binding can convert at the level of detail the caller wants
+   (all tokens, or only their text). Tokens are valid until nx_token_batch_free. */
+typedef struct NxTokenBatch NxTokenBatch;
+
+typedef struct {
+    uint32_t start; /* index of the first token inside the flat array */
+    uint32_t count; /* tokens produced for this input */
+} NxTokenSpan;
+
+NxStatus nx_tokenize_batch_alloc(
+    NxEngine *engine,
+    const char *const *texts,
+    const size_t *text_lens,
+    size_t text_count,
+    NxMode mode,
+    uint32_t thread_count,
+    NxTokenBatch **out_batch
+);
+
+size_t nx_token_batch_token_count(const NxTokenBatch *batch);
+const NxToken *nx_token_batch_tokens(const NxTokenBatch *batch);
+size_t nx_token_batch_text_count(const NxTokenBatch *batch);
+const NxTokenSpan *nx_token_batch_spans(const NxTokenBatch *batch);
+void nx_token_batch_free(NxTokenBatch *batch);
+
 /* Reload a user dictionary overlay. Not safe to run concurrently with any
    operation on the same engine. Text and NXDICT inputs are capped at 512 MiB;
    text lines are capped at 1 MiB. Validation is transactional: an error leaves

@@ -20,7 +20,7 @@ const trie_mod = @import("lexicon/trie.zig");
 const allocator = std.heap.c_allocator;
 const dict_magic_v4 = "NXDICT1\x00";
 const dict_magic_v5 = "NXDICT2\x00";
-const runtime_version = "1.0.1";
+const runtime_version = "1.0.2";
 
 const NxStatus = enum(c_int) {
     ok = 0,
@@ -91,6 +91,20 @@ pub const NxEngine = struct {
     plugins: std.ArrayListUnmanaged(plugin_mod.LoadedPlugin) = .empty,
     // Runtime-added words get stable non-zero ids inside this engine instance.
     next_word_id: u32 = 1,
+};
+
+/// One token per slot; the tokenizer emits them into a flat array for batch callers.
+const NxTokenBatch = struct {
+    allocator: std.mem.Allocator,
+    tokens: []NxToken,
+    spans: []NxTokenSpan,
+    text_count: usize,
+};
+
+/// Where one input landed inside a batch's flat token array.
+const NxTokenSpan = extern struct {
+    start: u32,
+    count: u32,
 };
 
 export fn nx_runtime_version() callconv(.c) [*:0]const u8 {
@@ -477,7 +491,6 @@ export fn nx_tokenize_batch(
     }
     const checked_mode = modeFromAbi(mode) orelse return .invalid_config;
 
-    // Workers fill per-input result slots; callbacks are emitted later in input order.
     const results = ptr.allocator.alloc(BatchResult, text_count) catch return .out_of_memory;
     defer {
         for (results) |*result| result.tokens.deinit(ptr.allocator);
@@ -485,14 +498,135 @@ export fn nx_tokenize_batch(
     }
     for (results) |*result| result.* = .{};
 
+    const status = fillBatchResults(ptr, text_ptrs, lens, results, checked_mode, thread_count);
+    if (status != .ok) return status;
+
+    for (results, 0..) |*result, i| {
+        const text = text_ptrs[i] orelse return .invalid_config;
+        const bytes = text[0..lens[i]];
+        for (result.tokens.items) |token| {
+            cb(@intCast(i), &token, bytes.ptr, bytes.len, user_data);
+        }
+    }
+    return .ok;
+}
+
+/// Tokenize a batch into contiguous storage and return it as a handle.
+///
+/// The callback entry point above invokes the caller once per token. That is fine from C, but
+/// a foreign-function caller pays a transition per token: from Python it dominated the run,
+/// so batching bought almost nothing. This entry point returns one flat `NxToken` array plus a
+/// span per input, which a binding can read in a single pass and convert at whatever level of
+/// detail the caller asked for.
+export fn nx_tokenize_batch_alloc(
+    engine: ?*NxEngine,
+    texts: ?[*]const ?[*]const u8,
+    text_lens: ?[*]const usize,
+    text_count: usize,
+    mode: c_int,
+    thread_count: u32,
+    out_batch: ?*?*NxTokenBatch,
+) callconv(.c) NxStatus {
+    const out = out_batch orelse return .invalid_config;
+    out.* = null;
+    const ptr = engine orelse return .invalid_config;
+    const text_ptrs = texts orelse return .invalid_config;
+    const lens = text_lens orelse return .invalid_config;
+    if (!abiLengthValid(text_count)) return .invalid_config;
+    for (0..text_count) |i| {
+        if (text_ptrs[i] == null or !abiLengthValid(lens[i])) return .invalid_config;
+    }
+    const checked_mode = modeFromAbi(mode) orelse return .invalid_config;
+
+    const batch = ptr.allocator.create(NxTokenBatch) catch return .out_of_memory;
+    errdefer ptr.allocator.destroy(batch);
+    batch.* = .{
+        .allocator = ptr.allocator,
+        .tokens = &.{},
+        .spans = &.{},
+        .text_count = text_count,
+    };
+
+    if (text_count > 0) {
+        const results = ptr.allocator.alloc(BatchResult, text_count) catch return .out_of_memory;
+        defer {
+            for (results) |*result| result.tokens.deinit(ptr.allocator);
+            ptr.allocator.free(results);
+        }
+        for (results) |*result| result.* = .{};
+
+        const status = fillBatchResults(ptr, text_ptrs, lens, results, checked_mode, thread_count);
+        if (status != .ok) return status;
+
+        var total: usize = 0;
+        for (results) |*result| total += result.tokens.items.len;
+
+        const spans = ptr.allocator.alloc(NxTokenSpan, text_count) catch return .out_of_memory;
+        errdefer ptr.allocator.free(spans);
+        const tokens = ptr.allocator.alloc(NxToken, total) catch return .out_of_memory;
+
+        var cursor: usize = 0;
+        for (results, 0..) |*result, index| {
+            spans[index] = .{ .start = @intCast(cursor), .count = @intCast(result.tokens.items.len) };
+            if (result.tokens.items.len > 0) {
+                @memcpy(tokens[cursor..][0..result.tokens.items.len], result.tokens.items);
+                cursor += result.tokens.items.len;
+            }
+        }
+        batch.tokens = tokens;
+        batch.spans = spans;
+    }
+
+    out.* = batch;
+    return .ok;
+}
+
+export fn nx_token_batch_token_count(batch: ?*const NxTokenBatch) callconv(.c) usize {
+    const value = batch orelse return 0;
+    return value.tokens.len;
+}
+
+export fn nx_token_batch_tokens(batch: ?*const NxTokenBatch) callconv(.c) ?[*]const NxToken {
+    const value = batch orelse return null;
+    if (value.tokens.len == 0) return null;
+    return value.tokens.ptr;
+}
+
+export fn nx_token_batch_text_count(batch: ?*const NxTokenBatch) callconv(.c) usize {
+    const value = batch orelse return 0;
+    return value.text_count;
+}
+
+export fn nx_token_batch_spans(batch: ?*const NxTokenBatch) callconv(.c) ?[*]const NxTokenSpan {
+    const value = batch orelse return null;
+    if (value.spans.len == 0) return null;
+    return value.spans.ptr;
+}
+
+export fn nx_token_batch_free(batch: ?*NxTokenBatch) callconv(.c) void {
+    const value = batch orelse return;
+    if (value.tokens.len > 0) value.allocator.free(value.tokens);
+    if (value.spans.len > 0) value.allocator.free(value.spans);
+    value.allocator.destroy(value);
+}
+
+/// Run the batch split across workers and leave per-input token lists in `results`.
+fn fillBatchResults(
+    ptr: *NxEngine,
+    text_ptrs: [*]const ?[*]const u8,
+    lens: [*]const usize,
+    results: []BatchResult,
+    checked_mode: tokenizer_mod.Mode,
+    thread_count: u32,
+) NxStatus {
     // Batch workers may only run in parallel when every loaded plugin declared
     // itself thread-safe in its config ("thread_safe": true).
     const workers = if (ptr.plugins.items.len == 0 or pluginsThreadSafe(ptr))
-        workerCount(thread_count, text_count)
+        workerCount(thread_count, results.len)
     else
         1;
     if (workers == 1) {
-        batchWorker(ptr, text_ptrs, lens, results, 0, text_count, checked_mode);
+        batchWorker(ptr, text_ptrs, lens, results, 0, results.len, checked_mode);
     } else {
         var threads = ptr.allocator.alloc(std.Thread, workers) catch return .out_of_memory;
         defer ptr.allocator.free(threads);
@@ -502,8 +636,8 @@ export fn nx_tokenize_batch(
         defer for (threads[joined..spawned]) |thread| thread.join();
 
         while (spawned < workers) : (spawned += 1) {
-            const start = text_count * spawned / workers;
-            const end = text_count * (spawned + 1) / workers;
+            const start = results.len * spawned / workers;
+            const end = results.len * (spawned + 1) / workers;
             threads[spawned] = spawnBatchWorker(.{
                 .engine = ptr,
                 .texts = text_ptrs,
@@ -519,14 +653,8 @@ export fn nx_tokenize_batch(
             joined += 1;
         }
     }
-
-    for (results, 0..) |*result, i| {
+    for (results) |*result| {
         if (result.status != .ok) return result.status;
-        const text = text_ptrs[i] orelse return .invalid_config;
-        const bytes = text[0..lens[i]];
-        for (result.tokens.items) |token| {
-            cb(@intCast(i), &token, bytes.ptr, bytes.len, user_data);
-        }
     }
     return .ok;
 }
