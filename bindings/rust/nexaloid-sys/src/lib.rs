@@ -328,6 +328,7 @@ extern "C" {
     pub fn nx_token_text_blob_token_count(batch: *const NxTokenTextBatch) -> usize;
     pub fn nx_token_text_blob_text_count(batch: *const NxTokenTextBatch) -> usize;
     pub fn nx_token_text_blob_spans(batch: *const NxTokenTextBatch) -> *const NxTokenSpan;
+    pub fn nx_token_text_blob_offsets(batch: *const NxTokenTextBatch) -> *const u32;
     pub fn nx_token_text_blob_free(batch: *mut NxTokenTextBatch);
     pub fn nx_add_word(
         engine: *mut NxEngine,

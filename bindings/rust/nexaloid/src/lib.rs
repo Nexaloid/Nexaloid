@@ -440,6 +440,103 @@ unsafe fn spans_add(spans: *const sys::NxTokenSpan, count: usize) -> usize {
         .sum()
 }
 
+/// Token text for a whole batch without one allocation per token.
+///
+/// `blob` is NUL-separated and `offsets` holds the start of every token plus the blob length, so
+/// rows are slices of `blob`: the caller pays one copy of each table, exactly what a C consumer
+/// pays over the same buffer. `spans` is a flat `[start, count]` pair per input.
+pub struct TokenTextBatch {
+    pub blob: Vec<u8>,
+    pub offsets: Vec<u32>,
+    pub spans: Vec<u32>,
+    pub texts: usize,
+}
+
+impl TokenTextBatch {
+    fn piece(&self, token: usize) -> &str {
+        let start = self.offsets[token] as usize;
+        // Offsets point at the first byte; the separator sits at the next offset minus one.
+        let end = self.offsets[token + 1] as usize - 1;
+        std::str::from_utf8(&self.blob[start..end]).unwrap_or("")
+    }
+
+    /// Token text for one input.
+    pub fn row(&self, index: usize) -> Vec<&str> {
+        let start = self.spans[2 * index] as usize;
+        let count = self.spans[2 * index + 1] as usize;
+        (start..start + count).map(|token| self.piece(token)).collect()
+    }
+
+    /// Iterate the inputs, yielding borrowed token text.
+    pub fn rows(&self) -> impl Iterator<Item = Vec<&str>> + '_ {
+        (0..self.texts).map(move |index| self.row(index))
+    }
+}
+
+impl Tokenizer {
+    /// Tokenize many texts and return a view over their text.
+    ///
+    /// No string is allocated per token; rows are slices of one buffer. Use
+    /// `tokenize_batch_texts` when owned `String`s are required.
+    pub fn tokenize_batch_view(
+        &self,
+        texts: &[&str],
+        mode: Mode,
+        threads: u32,
+    ) -> Result<TokenTextBatch, Error> {
+        if texts.is_empty() {
+            return Ok(TokenTextBatch {
+                blob: Vec::new(),
+                offsets: vec![0],
+                spans: Vec::new(),
+                texts: 0,
+            });
+        }
+        let pointers: Vec<*const c_char> = texts.iter().map(|text| text.as_ptr().cast()).collect();
+        let lengths: Vec<usize> = texts.iter().map(|text| text.len()).collect();
+        let mut batch: *mut sys::NxTokenTextBatch = std::ptr::null_mut();
+        check(unsafe {
+            sys::nx_tokenize_batch_text_blob(
+                self.engine,
+                pointers.as_ptr(),
+                lengths.as_ptr(),
+                texts.len(),
+                mode.into(),
+                threads,
+                &mut batch,
+            )
+        })?;
+        if batch.is_null() {
+            return Err(Error {
+                status: sys::NxStatus::Internal,
+                message: "text batch tokenize returned no handle".to_string(),
+            });
+        }
+        let mut out = TokenTextBatch {
+            blob: Vec::new(),
+            offsets: Vec::new(),
+            spans: Vec::new(),
+            texts: texts.len(),
+        };
+        unsafe {
+            let size = sys::nx_token_text_blob_size(batch);
+            let token_count = sys::nx_token_text_blob_token_count(batch);
+            let text_count = sys::nx_token_text_blob_text_count(batch);
+            out.blob = std::slice::from_raw_parts(sys::nx_token_text_blob(batch).cast::<u8>(), size).to_vec();
+            out.offsets = std::slice::from_raw_parts(
+                sys::nx_token_text_blob_offsets(batch),
+                token_count + 1,
+            )
+            .to_vec();
+            out.spans =
+                std::slice::from_raw_parts(sys::nx_token_text_blob_spans(batch).cast::<u32>(), text_count * 2)
+                    .to_vec();
+            sys::nx_token_text_blob_free(batch);
+        }
+        Ok(out)
+    }
+}
+
 impl Tokenizer {
     /// Tokenize many texts and return only their token text.
     ///
@@ -655,6 +752,21 @@ mod tests {
             }
         }
         assert!(tokenizer.tokenize_batch_texts(&[], Mode::Accurate, 0).unwrap().is_empty());
+    }
+
+    #[test]
+    fn batch_view_matches_text_batch() {
+        let texts = ["南京市长江大桥", "我们在日本东京做RAG中文检索实验", ""];
+        let tokenizer = Tokenizer::new_default().unwrap();
+        let view = tokenizer.tokenize_batch_view(&texts, Mode::Accurate, 2).unwrap();
+        assert_eq!(view.texts, texts.len());
+        let owned = tokenizer.tokenize_batch_texts(&texts, Mode::Accurate, 2).unwrap();
+        for (index, row) in view.rows().enumerate() {
+            assert_eq!(row, owned[index], "row {index}");
+        }
+        // A view must not be affected by freeing the batch that produced it.
+        drop(tokenizer);
+        assert_eq!(view.row(0), vec!["南京市", "长江大桥"]);
     }
 
     #[test]
