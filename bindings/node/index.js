@@ -15,8 +15,16 @@ if (process.platform === "win32" && fs.existsSync(localBuild)) {
 
 const prebuild = path.join(prebuildDir, "nexaloid_node.node");
 const native = require(fs.existsSync(localBuild) ? localBuild : fs.existsSync(prebuild) ? prebuild : localBuild);
-const packagedDict = path.join(__dirname, "data", "dict", "nexaloid.tsv");
-const repoDict = path.join(root, "data", "dict", "nexaloid.tsv");
+// Prefer the binary dictionary: the text one is parsed into a trie on every start, which
+// measured ~900 ms instead of ~40 ms, and the resulting trie also tokenized slower
+// (20.7k vs 37.7k texts/s on the benchmark corpus). Both files ship; the .tsv stays as a
+// fallback for a source checkout that has not run stage_assets.
+function preferredDict(directory) {
+  const binary = path.join(directory, "nexaloid.nxdict");
+  return fs.existsSync(binary) ? binary : path.join(directory, "nexaloid.tsv");
+}
+const packagedDictionary = preferredDict(path.join(__dirname, "data", "dict"));
+const repoDictionary = preferredDict(path.join(root, "data", "dict"));
 const hmmArtifactName = "bmes_hmm_wordhub_lattice.nxhmm";
 const hmmManifestName = "bmes_hmm_wordhub_lattice.manifest.json";
 const packagedHmmArtifact = path.join(__dirname, "data", "hmm", hmmArtifactName);
@@ -65,7 +73,7 @@ const Source = Object.freeze({
 // JavaScript stays as a convenience shell; segmentation is implemented by the native addon.
 class Tokenizer extends native.Tokenizer {
   constructor(options = {}) {
-    super(options.dictPath || (fs.existsSync(repoDict) ? repoDict : packagedDict), options.preserveWhitespace === true);
+    super(options.dictPath || (fs.existsSync(repoDictionary) ? repoDictionary : packagedDictionary), options.preserveWhitespace === true);
   }
 
   lcut(text, options = {}) {
