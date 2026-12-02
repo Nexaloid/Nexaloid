@@ -20,7 +20,7 @@ const trie_mod = @import("lexicon/trie.zig");
 const allocator = std.heap.c_allocator;
 const dict_magic_v4 = "NXDICT1\x00";
 const dict_magic_v5 = "NXDICT2\x00";
-const runtime_version = "1.0.3";
+const runtime_version = "1.0.4";
 
 const NxStatus = enum(c_int) {
     ok = 0,
@@ -112,6 +112,9 @@ const NxTokenTextBatch = struct {
     allocator: std.mem.Allocator,
     blob: []u8,
     spans: []NxTokenSpan,
+    /// Start offset of every token inside `blob`; `offsets.len == token_count + 1` and the last
+    /// entry is the blob length. Callers slice lazily with these instead of materialising.
+    offsets: []u32,
     text_count: usize,
     token_count: usize,
 };
@@ -656,6 +659,7 @@ export fn nx_tokenize_batch_text_blob(
         .allocator = ptr.allocator,
         .blob = &.{},
         .spans = &.{},
+        .offsets = &.{},
         .text_count = text_count,
         .token_count = 0,
     };
@@ -683,6 +687,7 @@ export fn nx_tokenize_batch_text_blob(
         const spans = ptr.allocator.alloc(NxTokenSpan, text_count) catch return .out_of_memory;
         errdefer ptr.allocator.free(spans);
         const blob = ptr.allocator.alloc(u8, blob_bytes) catch return .out_of_memory;
+        const offsets = ptr.allocator.alloc(u32, token_count + 1) catch return .out_of_memory;
 
         var cursor: usize = 0;
         var token_index: usize = 0;
@@ -690,6 +695,7 @@ export fn nx_tokenize_batch_text_blob(
             spans[index] = .{ .start = @intCast(token_index), .count = @intCast(result.tokens.items.len) };
             const bytes = (text_ptrs[index] orelse return .invalid_config)[0..lens[index]];
             for (result.tokens.items) |token| {
+                offsets[token_index] = @intCast(cursor);
                 const piece = bytes[token.start_byte..token.end_byte];
                 @memcpy(blob[cursor..][0..piece.len], piece);
                 cursor += piece.len;
@@ -698,8 +704,10 @@ export fn nx_tokenize_batch_text_blob(
                 token_index += 1;
             }
         }
+        offsets[token_count] = @intCast(blob_bytes);
         batch.blob = blob;
         batch.spans = spans;
+        batch.offsets = offsets;
         batch.token_count = token_count;
     }
 
@@ -734,10 +742,17 @@ export fn nx_token_text_blob_spans(batch: ?*const NxTokenTextBatch) callconv(.c)
     return value.spans.ptr;
 }
 
+export fn nx_token_text_blob_offsets(batch: ?*const NxTokenTextBatch) callconv(.c) ?[*]const u32 {
+    const value = batch orelse return null;
+    if (value.offsets.len == 0) return null;
+    return value.offsets.ptr;
+}
+
 export fn nx_token_text_blob_free(batch: ?*NxTokenTextBatch) callconv(.c) void {
     const value = batch orelse return;
     if (value.blob.len > 0) value.allocator.free(value.blob);
     if (value.spans.len > 0) value.allocator.free(value.spans);
+    if (value.offsets.len > 0) value.allocator.free(value.offsets);
     value.allocator.destroy(value);
 }
 

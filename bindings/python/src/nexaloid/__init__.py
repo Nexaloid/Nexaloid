@@ -2,6 +2,7 @@ from .token import Token
 from .normalization import NormalizedText, NormalizedToken, NormalizationError, normalize_with_offsets, tokenize_normalized
 from .tokenizer import (
     Mode,
+    TokenTextBatch,
     Tokenizer,
     entity_artifact_path,
     entity_manifest,

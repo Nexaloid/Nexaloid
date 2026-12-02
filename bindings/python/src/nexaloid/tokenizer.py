@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import array
 import ctypes
 import json
 import math
@@ -528,6 +529,9 @@ _LIB.nx_token_text_blob_spans.argtypes = [ctypes.c_void_p]
 _LIB.nx_token_text_blob_spans.restype = ctypes.POINTER(_NxTokenSpan)
 _LIB.nx_token_text_blob_free.argtypes = [ctypes.c_void_p]
 _LIB.nx_token_text_blob_free.restype = None
+_LIB.nx_token_text_blob_offsets.argtypes = [ctypes.c_void_p]
+_LIB.nx_token_text_blob_offsets.restype = ctypes.POINTER(ctypes.c_uint32)
+
 
 
 _LIB.nx_add_word.argtypes = [
@@ -593,6 +597,54 @@ def _custom_rules_json(rule_config: dict | None) -> str | None:
     if not rule_config or "custom_rules" not in rule_config:
         return None
     return json.dumps({"version": rule_config.get("version", 1), "rules": rule_config["custom_rules"]}, ensure_ascii=False)
+
+
+class TokenTextBatch:
+    """Token text for a whole batch, without one Python string per token.
+
+    The core lays the batch out as one NUL-separated UTF-8 buffer plus a start offset per token.
+    This object copies that buffer once and decodes on demand, so iterating costs the same as a
+    C consumer slicing the same buffer. Building ``list[list[str]]`` costs more by construction,
+    which is what :meth:`Tokenizer.tokenize_batch_texts` does.
+    """
+
+    __slots__ = ("_blob", "_offsets", "_spans", "_texts")
+
+    def __init__(self, blob: bytes, offsets, spans, texts: int):
+        self._blob = blob
+        self._offsets = offsets
+        self._spans = spans
+        self._texts = texts
+
+    def __len__(self) -> int:
+        return self._texts
+
+    @property
+    def blob(self) -> bytes:
+        """The raw NUL-separated buffer, for callers that want to scan it themselves."""
+        return self._blob
+
+    @property
+    def offsets(self) -> list[int]:
+        return self._offsets
+
+    def row(self, index: int) -> list[str]:
+        start = self._spans[2 * index]
+        count = self._spans[2 * index + 1]
+        blob = self._blob
+        offsets = self._offsets
+        return [blob[offsets[start + i] : offsets[start + i + 1] - 1].decode("utf-8") for i in range(count)]
+
+    def rows(self):
+        for index in range(self._texts):
+            yield self.row(index)
+
+    def token(self, span_index: int, offset: int) -> str:
+        starts = self._offsets
+        return self._blob[starts[span_index + offset] : starts[span_index + offset + 1] - 1].decode("utf-8")
+
+    def __iter__(self):
+        return self.rows()
 
 
 class Tokenizer:
@@ -973,6 +1025,59 @@ class Tokenizer:
                 # Every token is NUL-terminated, so the final split element is the empty tail.
                 flat = data.decode("utf-8").split("\x00")[:-1]
                 return [flat[start : start + count] for start, count in spans]
+            finally:
+                _LIB.nx_token_text_blob_free(handle)
+
+    def tokenize_batch_view(
+        self,
+        texts: list[str] | tuple[str, ...],
+        mode: Mode = Mode.ACCURATE,
+        thread_count: int = 0,
+    ) -> TokenTextBatch:
+        """Tokenize a batch and return a view over its text.
+
+        Three bulk copies and no per-token Python work: the blob, the per-token start offsets
+        and the per-input spans all move as bytes. That is the same amount of work a C consumer
+        does over the same buffer, which is what makes the call cost comparable.
+        """
+        with self._lock:
+            self._ensure_open()
+            if not texts:
+                return TokenTextBatch(b"", array.array("I", [0]), array.array("I"), 0)
+            encoded = [text.encode("utf-8") for text in texts]
+            if any(b"\x00" in item for item in encoded):
+                raise NexaloidError(
+                    "tokenize_batch_view rejects input containing NUL: it is the token separator"
+                )
+            text_array = (ctypes.c_char_p * len(encoded))(*encoded)
+            len_array = (ctypes.c_size_t * len(encoded))(*(len(item) for item in encoded))
+            handle = ctypes.c_void_p()
+            self._check(
+                _LIB.nx_tokenize_batch_text_blob(
+                    self._engine,
+                    text_array,
+                    len_array,
+                    len(encoded),
+                    int(mode),
+                    max(0, int(thread_count)),
+                    ctypes.byref(handle),
+                )
+            )
+            try:
+                size = int(_LIB.nx_token_text_blob_size(handle))
+                text_count = int(_LIB.nx_token_text_blob_text_count(handle))
+                token_count = int(_LIB.nx_token_text_blob_token_count(handle))
+                spans = array.array("I")
+                spans_ptr = _LIB.nx_token_text_blob_spans(handle)
+                if text_count:
+                    spans.frombytes(ctypes.string_at(spans_ptr, text_count * 8))
+                if size == 0:
+                    return TokenTextBatch(b"", array.array("I", [0]), spans, text_count)
+                blob = ctypes.string_at(_LIB.nx_token_text_blob(handle), size)
+                starts = array.array("I")
+                offsets_ptr = _LIB.nx_token_text_blob_offsets(handle)
+                starts.frombytes(ctypes.string_at(offsets_ptr, (token_count + 1) * 4))
+                return TokenTextBatch(blob, starts, spans, text_count)
             finally:
                 _LIB.nx_token_text_blob_free(handle)
 
