@@ -153,8 +153,9 @@ jobs:
     # Publish whatever wheels did build. A single flaky runner used to skip this job entirely,
     # which left npm and Cargo ahead of PyPI for a version - worse than a wheel that is added
     # once the runner is available, since PyPI accepts new files for an existing version.
+    # Only a skipped build job (nothing was produced at all) suppresses publishing.
     if: |
-      always() && needs.pypi-build.result != 'cancelled' && needs.pypi-build.result != 'skipped'
+      always() && needs.pypi-build.result != 'skipped'
       && (github.event_name != 'workflow_dispatch' || inputs.publish_pypi)
     runs-on: ubuntu-latest
     needs: pypi-build
