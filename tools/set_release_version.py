@@ -85,7 +85,9 @@ def set_core(version: str) -> None:
 
 def set_packages(version: str, py_version: str | None = None) -> None:
     replace("bindings/python/pyproject.toml", r'version = "[^"]+"', f'version = "{py_version or version}"')
-    replace("bindings/rust/nexaloid/Cargo.toml", r'^version = "[^"]+"', f'version = "{version}"')
+    # `^` must anchor at every line: the facade manifest starts with [package], so a pattern
+    # without MULTILINE silently rewrote nothing.
+    replace("bindings/rust/nexaloid/Cargo.toml", r'(?m)^version = "[^"]+"', f'version = "{version}"')
     package = ROOT / "bindings/node/package.json"
     data = json.loads(package.read_text(encoding="utf-8"))
     data["version"] = version
