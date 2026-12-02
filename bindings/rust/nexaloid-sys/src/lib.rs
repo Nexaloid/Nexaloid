@@ -250,6 +250,12 @@ pub struct NxTokenBatch {
     _private: [u8; 0],
 }
 
+/// Opaque text-only batch handle returned by `nx_tokenize_batch_text_blob`.
+#[repr(C)]
+pub struct NxTokenTextBatch {
+    _private: [u8; 0],
+}
+
 /// Where one input landed inside a batch's flat token array.
 #[repr(C)]
 #[derive(Clone, Copy, Debug)]
@@ -308,6 +314,21 @@ extern "C" {
     pub fn nx_token_batch_text_count(batch: *const NxTokenBatch) -> usize;
     pub fn nx_token_batch_spans(batch: *const NxTokenBatch) -> *const NxTokenSpan;
     pub fn nx_token_batch_free(batch: *mut NxTokenBatch);
+    pub fn nx_tokenize_batch_text_blob(
+        engine: *mut NxEngine,
+        texts: *const *const c_char,
+        text_lens: *const usize,
+        text_count: usize,
+        mode: NxMode,
+        thread_count: u32,
+        out_batch: *mut *mut NxTokenTextBatch,
+    ) -> NxStatus;
+    pub fn nx_token_text_blob_size(batch: *const NxTokenTextBatch) -> usize;
+    pub fn nx_token_text_blob(batch: *const NxTokenTextBatch) -> *const c_char;
+    pub fn nx_token_text_blob_token_count(batch: *const NxTokenTextBatch) -> usize;
+    pub fn nx_token_text_blob_text_count(batch: *const NxTokenTextBatch) -> usize;
+    pub fn nx_token_text_blob_spans(batch: *const NxTokenTextBatch) -> *const NxTokenSpan;
+    pub fn nx_token_text_blob_free(batch: *mut NxTokenTextBatch);
     pub fn nx_add_word(
         engine: *mut NxEngine,
         word: *const c_char,

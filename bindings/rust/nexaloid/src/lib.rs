@@ -440,6 +440,72 @@ unsafe fn spans_add(spans: *const sys::NxTokenSpan, count: usize) -> usize {
         .sum()
 }
 
+impl Tokenizer {
+    /// Tokenize many texts and return only their token text.
+    ///
+    /// The core lays the batch into one NUL-separated buffer, so this validates and slices one
+    /// buffer instead of walking a token struct per token. Use it when offsets, sources or
+    /// scores are not needed; `tokenize_batch` returns full tokens.
+    pub fn tokenize_batch_texts(
+        &self,
+        texts: &[&str],
+        mode: Mode,
+        threads: u32,
+    ) -> Result<Vec<Vec<String>>, Error> {
+        if texts.is_empty() {
+            return Ok(Vec::new());
+        }
+        let pointers: Vec<*const c_char> = texts.iter().map(|text| text.as_ptr().cast()).collect();
+        let lengths: Vec<usize> = texts.iter().map(|text| text.len()).collect();
+        let mut batch: *mut sys::NxTokenTextBatch = std::ptr::null_mut();
+        check(unsafe {
+            sys::nx_tokenize_batch_text_blob(
+                self.engine,
+                pointers.as_ptr(),
+                lengths.as_ptr(),
+                texts.len(),
+                mode.into(),
+                threads,
+                &mut batch,
+            )
+        })?;
+        if batch.is_null() {
+            return Err(Error {
+                status: sys::NxStatus::Internal,
+                message: "text batch tokenize returned no handle".to_string(),
+            });
+        }
+
+        let mut rows: Vec<Vec<String>> = Vec::with_capacity(texts.len());
+        unsafe {
+            let size = sys::nx_token_text_blob_size(batch);
+            let text_count = sys::nx_token_text_blob_text_count(batch);
+            let spans = sys::nx_token_text_blob_spans(batch);
+            if size == 0 {
+                sys::nx_token_text_blob_free(batch);
+                return Ok(vec![Vec::new(); texts.len()]);
+            }
+            let bytes = std::slice::from_raw_parts(sys::nx_token_text_blob(batch).cast::<u8>(), size);
+            // Core writes valid UTF-8 and rejects NUL inside token text, so both steps hold.
+            let flat: Vec<&str> = std::str::from_utf8(bytes)
+                .map_err(|_| Error {
+                    status: sys::NxStatus::InvalidUtf8,
+                    message: "token text blob is not valid UTF-8".to_string(),
+                })?
+                .split('\0')
+                .collect();
+            for index in 0..text_count {
+                let span = *spans.add(index);
+                let start = span.start as usize;
+                let end = start + span.count as usize;
+                rows.push(flat[start..end].iter().map(|text| text.to_string()).collect());
+            }
+            sys::nx_token_text_blob_free(batch);
+        }
+        Ok(rows)
+    }
+}
+
 fn path_to_cstring(field: &str, path: &Path) -> Result<CString, Error> {
     let value = path.to_str().ok_or_else(|| Error {
         status: sys::NxStatus::InvalidConfig,
@@ -573,6 +639,22 @@ mod tests {
         }
         // An empty batch must not touch the engine.
         assert!(tokenizer.tokenize_batch(&[], Mode::Accurate, 0).unwrap().is_empty());
+    }
+
+    #[test]
+    fn batch_texts_match_full_tokens() {
+        let texts = ["南京市长江大桥", "我们在日本东京做RAG中文检索实验", ""];
+        let tokenizer = Tokenizer::new_default().unwrap();
+        for threads in [1u32, 4] {
+            let plain = tokenizer.tokenize_batch_texts(&texts, Mode::Accurate, threads).unwrap();
+            let full = tokenizer.tokenize_batch(&texts, Mode::Accurate, threads).unwrap();
+            assert_eq!(plain.len(), texts.len());
+            for index in 0..texts.len() {
+                let expected: Vec<String> = full[index].iter().map(|token| token.text.clone()).collect();
+                assert_eq!(plain[index], expected, "row {index} at {threads} threads");
+            }
+        }
+        assert!(tokenizer.tokenize_batch_texts(&[], Mode::Accurate, 0).unwrap().is_empty());
     }
 
     #[test]
