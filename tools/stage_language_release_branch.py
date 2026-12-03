@@ -8,6 +8,32 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 
 
+def ensure_dict() -> "Path":
+    """Compile data/dict/nexaloid.nxdict from the tracked source when it is absent.
+
+    Only the text dictionary is in source control: the compiled form is 78 MB, derived and
+    deterministic, so a fresh clone compiles it instead of carrying it.
+    """
+    built = ROOT / "data" / "dict" / "nexaloid.nxdict"
+    if built.is_file():
+        return built
+    source = ROOT / "data" / "dict" / "nexaloid.tsv"
+    if not source.is_file():
+        raise FileNotFoundError(source)
+    import subprocess
+    import sys
+
+    built.parent.mkdir(parents=True, exist_ok=True)
+    print(f"compiling {source.name} -> {built.name} (not in source control)")
+    result = subprocess.run(
+        [sys.executable, str(ROOT / "tools" / "nxdict_builder.py"), str(source), str(built)],
+        check=False,
+    )
+    if result.returncode != 0 or not built.is_file():
+        raise SystemExit("dictionary build failed")
+    return built
+
+
 def copy(src: Path, dst: Path) -> None:
     if not src.exists():
         raise FileNotFoundError(src)
@@ -51,7 +77,7 @@ def stage(language: str, version: str, out_dir: Path) -> None:
     copy(ROOT / "LICENSE", out_dir / "LICENSE")
     copy(ROOT / "core" / "include" / "nexaloid.h", out_dir / "include" / "nexaloid.h")
     copy(ROOT / "core" / "include" / "nexaloid_plugin.h", out_dir / "include" / "nexaloid_plugin.h")
-    copy(ROOT / "data" / "dict" / "nexaloid.nxdict", out_dir / "data" / "dict" / "nexaloid.nxdict")
+    copy(ensure_dict(), out_dir / "data" / "dict" / "nexaloid.nxdict")
     copy_hmm(out_dir)
     copy_entity(out_dir)
     copy(ROOT / "tools" / "hmm_lattice_plugin.zig", out_dir / "plugins" / "hmm_lattice_plugin.zig")

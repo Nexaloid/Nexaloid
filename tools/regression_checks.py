@@ -410,7 +410,12 @@ def check_version_exported() -> None:
 
 
 def check_repo_dict_preferred() -> None:
-    assert _resolve_dict_path(None) == ROOT / "data" / "dict" / "nexaloid.nxdict"
+    # The compiled dictionary is not in source control; build it before asserting the preference.
+    sys.path.insert(0, str(ROOT / "tools"))
+    from stage_assets import ensure_dict  # noqa: PLC0415 - local import keeps the check self-contained
+
+    built = ensure_dict()
+    assert _resolve_dict_path(None) == built
 
 
 def check_python_hmm_artifact_path() -> None:

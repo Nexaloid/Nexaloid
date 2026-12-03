@@ -48,6 +48,32 @@ def native_plugins(platform: str) -> list[Path]:
     return out
 
 
+def ensure_dict() -> "Path":
+    """Compile data/dict/nexaloid.nxdict from the tracked source when it is absent.
+
+    Only the text dictionary is in source control: the compiled form is 78 MB, derived and
+    deterministic, so a fresh clone compiles it instead of carrying it.
+    """
+    built = ROOT / "data" / "dict" / "nexaloid.nxdict"
+    if built.is_file():
+        return built
+    source = ROOT / "data" / "dict" / "nexaloid.tsv"
+    if not source.is_file():
+        raise FileNotFoundError(source)
+    import subprocess
+    import sys
+
+    built.parent.mkdir(parents=True, exist_ok=True)
+    print(f"compiling {source.name} -> {built.name} (not in source control)")
+    result = subprocess.run(
+        [sys.executable, str(ROOT / "tools" / "nxdict_builder.py"), str(source), str(built)],
+        check=False,
+    )
+    if result.returncode != 0 or not built.is_file():
+        raise SystemExit("dictionary build failed")
+    return built
+
+
 def copy(src: Path, dst: Path) -> None:
     if not src.exists():
         raise FileNotFoundError(src)
@@ -168,7 +194,7 @@ def package(version: str, platform: str, out_dir: Path, language: str) -> Path:
         copy(ROOT / "LICENSE", root / "LICENSE")
         write_package_readme(root, version, platform, language)
         copy_language_files(language, root)
-        copy(ROOT / "data" / "dict" / "nexaloid.nxdict", root / "data" / "dict" / "nexaloid.nxdict")
+        copy(ensure_dict(), root / "data" / "dict" / "nexaloid.nxdict")
         copy_hmm(root)
         copy_entity(root)
         for lib in native_libs(platform):
