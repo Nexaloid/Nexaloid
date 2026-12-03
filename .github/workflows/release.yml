@@ -622,6 +622,9 @@ jobs:
             riscv64:riscv64-linux-gnu
           )
 
+          # The dictionary and models ship in nexaloid-data; stage them before anything links.
+          python tools/stage_assets.py --rust-data-only
+
           for target in "${targets[@]}"; do
             platform="${target%%:*}"
             zig_target="${target##*:}"
