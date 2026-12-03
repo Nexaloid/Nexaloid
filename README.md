@@ -141,6 +141,14 @@ Default constructor behavior by binding:
 |----------|-----------------------------|
 | **Python** | `Tokenizer()` first looks for packaged `nexaloid.nxdict`, then falls back to `.tsv` |
 | **Node.js** | `new Tokenizer()` loads `data/dict/nexaloid.tsv` by default |
+
+For Python, `pip install nexaloid` also pulls in `nexaloid-data`, which carries the
+dictionary and models. They are published separately because the dictionary is 78 MB and
+identical for every platform and Python version; embedding it in each platform wheel cost
+about 0.49 GB per release. The platform wheels are ~0.8 MB as a result. If you install with
+`--no-deps`, add `nexaloid-data` alongside, or point `NEXALOID_DATA_DIR` at a directory
+holding `dict/`, `hmm/` and `entity/`.
+
 | **Rust** | `Tokenizer::new_default()` loads the bundled `nexaloid.nxdict` |
 | **C++** | `Tokenizer(NxConfig{})` does not auto-load a dictionary; set `dict_path` explicitly |
 | **Go** | `New("")` does not auto-load a dictionary; pass a path or use `NewWithOptions` |

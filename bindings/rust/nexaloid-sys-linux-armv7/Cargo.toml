@@ -1,6 +1,6 @@
 [package]
 name = "nexaloid-sys-linux-armv7"
-version = "1.0.4"
+version = "1.0.5"
 edition = "2021"
 description = "Linux ARMv7 native library for nexaloid-sys"
 license = "Apache-2.0"

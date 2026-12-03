@@ -6,6 +6,11 @@ bindings/node/data/
 bindings/node/prebuilds/
 bindings/python/build/
 bindings/python/dist/
+bindings/python-data/src/*.egg-info/
+bindings/python-data/src/nexaloid_data/data/
+bindings/python-data/build/
+bindings/python-data/dist/
+.work/
 bindings/python/src/nexaloid.egg-info/
 bindings/python/src/nexaloid/data/
 bindings/python/src/nexaloid/native/
