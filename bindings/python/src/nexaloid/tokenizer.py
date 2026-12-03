@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import array
 import ctypes
+import itertools
 import json
 import math
 import os
@@ -531,6 +532,18 @@ _LIB.nx_token_text_blob_free.argtypes = [ctypes.c_void_p]
 _LIB.nx_token_text_blob_free.restype = None
 _LIB.nx_token_text_blob_offsets.argtypes = [ctypes.c_void_p]
 _LIB.nx_token_text_blob_offsets.restype = ctypes.POINTER(ctypes.c_uint32)
+_LIB.nx_tokenize_packed_text_blob.argtypes = [
+    ctypes.c_void_p,
+    ctypes.c_char_p,
+    ctypes.c_size_t,
+    ctypes.POINTER(ctypes.c_uint32),
+    ctypes.c_size_t,
+    ctypes.c_int,
+    ctypes.c_uint32,
+    ctypes.POINTER(ctypes.c_void_p),
+]
+_LIB.nx_tokenize_packed_text_blob.restype = ctypes.c_int
+
 
 
 
@@ -1045,18 +1058,19 @@ class Tokenizer:
             if not texts:
                 return TokenTextBatch(b"", array.array("I", [0]), array.array("I"), 0)
             encoded = [text.encode("utf-8") for text in texts]
-            if any(b"\x00" in item for item in encoded):
-                raise NexaloidError(
-                    "tokenize_batch_view rejects input containing NUL: it is the token separator"
-                )
-            text_array = (ctypes.c_char_p * len(encoded))(*encoded)
-            len_array = (ctypes.c_size_t * len(encoded))(*(len(item) for item in encoded))
+            # Pack the inputs into one buffer and describe them with offsets: building an array
+            # of 20k pointers through ctypes costs more than the tokenization saves, and the
+            # core accepts the packed form directly.
+            packed = b"".join(encoded)
+            # accumulate runs in C, so the boundary table costs one pass and no Python loop.
+            starts = array.array("I", itertools.accumulate(map(len, encoded), initial=0))
             handle = ctypes.c_void_p()
             self._check(
-                _LIB.nx_tokenize_batch_text_blob(
+                _LIB.nx_tokenize_packed_text_blob(
                     self._engine,
-                    text_array,
-                    len_array,
+                    packed,
+                    len(packed),
+                    ctypes.cast(starts.buffer_info()[0], ctypes.POINTER(ctypes.c_uint32)),
                     len(encoded),
                     int(mode),
                     max(0, int(thread_count)),
