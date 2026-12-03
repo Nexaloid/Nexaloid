@@ -243,11 +243,20 @@ def main() -> None:
     parser.add_argument("--rust-only", action="store_true")
     parser.add_argument("--rust-platform-crate", action="store_true")
     parser.add_argument(
+        "--data-only",
+        action="store_true",
+        help="stage only the nexaloid-data package",
+    )
+    parser.add_argument(
         "--no-python-data",
         action="store_true",
         help="do not embed data in the nexaloid package (release wheels)",
     )
     args = parser.parse_args()
+    if args.data_only:
+        stage_python_data()
+        return
+
     if args.rust_platform_crate:
         if args.platform is None:
             raise SystemExit("--rust-platform-crate requires --platform")
