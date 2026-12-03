@@ -73,18 +73,27 @@ inherits = "release"
 fn main() {
     let executable = std::env::current_exe().unwrap();
     let root = executable.parent().unwrap();
-    let paths = [
+    // Data ships inside the nexaloid-data crate and resolves to its source tree; the plugins and
+    // the native library are staged next to the executable.
+    let data_paths = [
         nexaloid_sys::bundled_dict_path(),
         bundled_hmm_artifact_path(),
         bundled_entity_artifact_path(),
-        bundled_hmm_plugin_path(),
-        bundled_entity_plugin_path(),
     ];
-    for path in &paths {
-        assert!(path.is_file(), "missing runtime asset: {}", path.display());
+    for path in &data_paths {
+        assert!(path.is_file(), "missing data asset: {}", path.display());
         assert!(
             path.starts_with(root),
-            "asset escaped runtime directory: {}",
+            "data asset escaped the runtime directory: {}",
+            path.display()
+        );
+    }
+    let plugin_paths = [bundled_hmm_plugin_path(), bundled_entity_plugin_path()];
+    for path in &plugin_paths {
+        assert!(path.is_file(), "missing plugin: {}", path.display());
+        assert!(
+            path.starts_with(root),
+            "plugin escaped the runtime directory: {}",
             path.display()
         );
     }
@@ -193,11 +202,16 @@ def main() -> int:
             [str(deploy / executable_name)],
             cwd=deploy,
             env=runtime_env,
-            check=True,
+            check=False,
             capture_output=True,
             text=True,
             encoding="utf-8",
         )
+        if result.returncode != 0:
+            raise SystemExit(
+                f"portability consumer failed ({result.returncode}):\n"
+                f"stdout:\n{result.stdout[-3000:]}\nstderr:\n{result.stderr[-3000:]}"
+            )
         print(result.stdout.strip())
 
     print("rust portability regression passed")

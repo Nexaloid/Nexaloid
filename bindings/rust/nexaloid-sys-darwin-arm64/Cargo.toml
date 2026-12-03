@@ -1,6 +1,6 @@
 [package]
 name = "nexaloid-sys-darwin-arm64"
-version = "1.0.5"
+version = "1.0.6"
 edition = "2021"
 description = "macOS ARM64 native library for nexaloid-sys"
 license = "Apache-2.0"

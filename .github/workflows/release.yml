@@ -631,6 +631,10 @@ jobs:
               --zig-target "$zig_target"
           done
 
+          # nexaloid-sys depends on nexaloid-data, and cargo will not package a crate whose
+          # dependency is missing from the registry, so the data crate goes first.
+          publish_crate bindings/rust/nexaloid-data/Cargo.toml
+
           for target in "${targets[@]}"; do
             platform="${target%%:*}"
             manifest="bindings/rust/nexaloid-sys-$platform/Cargo.toml"

@@ -128,13 +128,27 @@ fn c_str(ptr: *const c_char) -> Option<&'static str> {
     unsafe { std::ffi::CStr::from_ptr(ptr).to_str().ok() }
 }
 
+/// Dictionary to load.
+///
+/// `NEXALOID_DICT` wins so a caller can point at a prebuilt binary dictionary and skip the parse.
+/// Otherwise the copy staged next to the executable is used, preferring the binary form when one
+/// was built and falling back to the text dictionary that ships in the data crate.
 pub fn bundled_dict_path() -> PathBuf {
-    bundled_data_path("dict/nexaloid.nxdict")
+    if let Some(value) = std::env::var_os("NEXALOID_DICT") {
+        return PathBuf::from(value);
+    }
+    let binary = bundled_data_path("dict/nexaloid.nxdict");
+    if binary.is_file() {
+        return binary;
+    }
+    bundled_data_path("dict/nexaloid.tsv")
 }
+
 pub fn bundled_hmm_artifact_path() -> PathBuf {
     bundled_data_path("hmm/bmes_hmm_wordhub_lattice.nxhmm")
 }
 
+/// A path inside the data directory staged next to the executable.
 pub fn bundled_data_path(relative: impl AsRef<Path>) -> PathBuf {
     executable_file(Path::new("nexaloid-data").join(relative))
 }

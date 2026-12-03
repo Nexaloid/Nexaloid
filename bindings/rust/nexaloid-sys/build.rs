@@ -92,20 +92,30 @@ fn main() {
         copy_file(&native_dir.join(&name), &runtime_dir.join(name));
     }
 
+    // Data lives in the nexaloid-data crate and is announced through DEP_NEXALOID_DATA_DATA_DIR.
+    // It has to be copied next to the executable: the portability check deletes the source tree
+    // before running the binary, so a manifest-relative path would not deploy.
+    let source_data = env::var("DEP_NEXALOID_DATA_DATA_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|_| manifest_dir.join("data"));
     let data_dir = runtime_dir.join("nexaloid-data");
-    copy_file(
-        &manifest_dir.join("data/dict/nexaloid.nxdict"),
-        &data_dir.join("dict/nexaloid.nxdict"),
-    );
-    for name in [
-        "bmes_hmm_wordhub_lattice.nxhmm",
-        "bmes_hmm_wordhub_lattice.nxhmm.sha256",
-        "bmes_hmm_wordhub_lattice.manifest.json",
+    for relative in [
+        "dict/nexaloid.tsv",
+        "dict/nexaloid.nxdict",
+        "hmm/bmes_hmm_wordhub_lattice.nxhmm",
+        "hmm/bmes_hmm_wordhub_lattice.nxhmm.sha256",
+        "hmm/bmes_hmm_wordhub_lattice.manifest.json",
+        "entity/entity_bmes_perceptron.nxbmes",
+        "entity/entity_bmes_perceptron.nxbmes.sha256",
+        "entity/entity_bmes_perceptron.manifest.json",
+        "entity/APACHE-2.0.txt",
+        "entity/MODEL_LICENSE.txt",
+        "entity/THIRD_PARTY_NOTICES.txt",
     ] {
-        copy_file(
-            &manifest_dir.join("data/hmm").join(name),
-            &data_dir.join("hmm").join(name),
-        );
+        let source = source_data.join(relative);
+        if source.is_file() {
+            copy_file(&source, &data_dir.join(relative));
+        }
     }
 
     println!("cargo:rustc-link-search=native={}", native_dir.display());

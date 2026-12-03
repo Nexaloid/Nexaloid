@@ -1,0 +1,15 @@
+[package]
+name = "nexaloid-data"
+version = "1.0.6"
+edition = "2021"
+description = "Runtime data (dictionary, HMM and entity models) for the Nexaloid tokenizer"
+readme = "README.md"
+license = "Apache-2.0"
+repository = "https://github.com/Nexaloid/Nexaloid"
+# Announces the data directory to dependents through DEP_NEXALOID_DATA_DATA_DIR.
+links = "nexaloid_data"
+build = "build.rs"
+include = ["build.rs", "src/**", "data/dict/*", "data/hmm/*", "data/entity/*", "Cargo.toml", "README.md"]
+
+[lib]
+path = "src/lib.rs"

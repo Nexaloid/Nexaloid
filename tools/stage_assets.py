@@ -185,16 +185,22 @@ def stage_python(include_data: bool = True) -> None:
 
 
 def stage_rust_data() -> None:
-    copy_file(ROOT / "data/dict/nexaloid.nxdict", ROOT / "bindings/rust/nexaloid-sys/data/dict/nexaloid.nxdict")
-    copy_hmm(ROOT / "bindings/rust/nexaloid-sys/data/hmm")
-    copy_entity(ROOT / "bindings/rust/nexaloid/data/entity")
+    """Fill the nexaloid-data crate with the text dictionary and the models.
+
+    The text form ships because it compresses to 3.8 MB. The binary form is 78 MB and compresses to
+    9.9 MB, which is what pushed nexaloid-sys to 10.02 MB against crates.io's 10 MB limit.
+    """
+    pkg = ROOT / "bindings/rust/nexaloid-data"
+    copy_dict(pkg / "data/dict", include_text=True)
+    (pkg / "data/dict/nexaloid.nxdict").unlink(missing_ok=True)
+    copy_hmm(pkg / "data/hmm")
+    copy_entity(pkg / "data/entity")
 
 
 def stage_rust(
     target_platform: str | None = None,
     zig_target: str | None = None,
 ) -> None:
-    stage_rust_data()
     target_platform = target_platform or platform_tag()
     native_dirs = (
         ROOT / "bindings/rust/nexaloid-sys/native" / target_platform,
@@ -209,7 +215,6 @@ def stage_rust(
 
 
 def stage_rust_platform_crate(target_platform: str, zig_target: str | None = None) -> None:
-    stage_rust_data()
     native = ROOT / "bindings" / "rust" / f"nexaloid-sys-{target_platform}" / "native"
     for src in rust_core_libs(target_platform):
         copy_file(src, native / src.name)
@@ -243,6 +248,11 @@ def main() -> None:
     parser.add_argument("--rust-only", action="store_true")
     parser.add_argument("--rust-platform-crate", action="store_true")
     parser.add_argument(
+        "--rust-data-only",
+        action="store_true",
+        help="stage only the nexaloid-data crate",
+    )
+    parser.add_argument(
         "--data-only",
         action="store_true",
         help="stage only the nexaloid-data package",
@@ -253,6 +263,10 @@ def main() -> None:
         help="do not embed data in the nexaloid package (release wheels)",
     )
     args = parser.parse_args()
+    if args.rust_data_only:
+        stage_rust_data()
+        return
+
     if args.data_only:
         stage_python_data()
         return

@@ -34,3 +34,5 @@ data/dict/generated/*
 .env
 .env.*
 !.env.example
+bindings/rust/nexaloid-data/data/
+bindings/rust/nexaloid-data/target/
