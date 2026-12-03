@@ -1,6 +1,6 @@
 [package]
 name = "nexaloid-sys-riscv64"
-version = "1.0.6"
+version = "1.0.7"
 edition = "2021"
 description = "Linux RISC-V 64 native library for nexaloid-sys"
 license = "Apache-2.0"

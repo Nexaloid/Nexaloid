@@ -36,3 +36,4 @@ data/dict/generated/*
 !.env.example
 bindings/rust/nexaloid-data/data/
 bindings/rust/nexaloid-data/target/
+build/nexaloid-data-crate/

@@ -636,9 +636,23 @@ jobs:
               --zig-target "$zig_target"
           done
 
+          # Cargo drops VCS-ignored files, so packaging the data crate inside the repository
+          # produces a crate with no data - that is how 1.0.6 shipped seven files, and a published
+          # crates.io version cannot be replaced. Assemble it in a scratch tree instead and assert
+          # the dictionary is actually in the package before publishing.
+          python tools/stage_rust_data_crate.py --dest build/nexaloid-data-crate
+          data_files="$(cargo package --allow-dirty --list --manifest-path build/nexaloid-data-crate/Cargo.toml)"
+          for required in nexaloid.tsv entity_bmes_perceptron.nxbmes bmes_hmm_wordhub_lattice.nxhmm; do
+            if ! grep -Fq "$required" <<<"$data_files"; then
+              echo "nexaloid-data would ship without $required:" >&2
+              echo "$data_files" >&2
+              exit 1
+            fi
+          done
+
           # nexaloid-sys depends on nexaloid-data, and cargo will not package a crate whose
           # dependency is missing from the registry, so the data crate goes first.
-          publish_crate bindings/rust/nexaloid-data/Cargo.toml
+          publish_crate build/nexaloid-data-crate/Cargo.toml
 
           for target in "${targets[@]}"; do
             platform="${target%%:*}"
