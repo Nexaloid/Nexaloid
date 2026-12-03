@@ -73,11 +73,12 @@ def set_core(version: str) -> None:
     )
     # The data crate carries the dictionary; it tracks the core version like the shims do.
     replace("bindings/rust/nexaloid-data/Cargo.toml", r'version = "[^"]+"', f'version = "{version}"')
-    replace(
-        "bindings/rust/nexaloid-sys/Cargo.toml",
-        r'nexaloid-data = \{ version = "[^"]+", path = "\.\./nexaloid-data" \}',
-        f'nexaloid-data = {{ version = "={version}", path = "../nexaloid-data" }}',
-    )
+    for manifest in ("bindings/rust/nexaloid-sys/Cargo.toml", "bindings/rust/nexaloid/Cargo.toml"):
+        replace(
+            manifest,
+            r'nexaloid-data = \{ version = "[^"]+", path = "\.\./nexaloid-data" \}',
+            f'nexaloid-data = {{ version = "={version}", path = "../nexaloid-data" }}',
+        )
 
     # The lock file records the resolved shim versions; keep it consistent with the pins.
     lock = ROOT / "bindings/rust/nexaloid/Cargo.lock"
