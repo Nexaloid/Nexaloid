@@ -1095,6 +1095,58 @@ class Tokenizer:
             finally:
                 _LIB.nx_token_text_blob_free(handle)
 
+    def tokenize_packed_view(
+        self,
+        buffer: bytes,
+        offsets,
+        mode: Mode = Mode.ACCURATE,
+        thread_count: int = 0,
+    ) -> TokenTextBatch:
+        """Tokenize UTF-8 inputs that the caller already packed into one buffer.
+
+        ``buffer`` is the concatenated input and ``offsets`` holds ``text_count + 1`` byte
+        offsets into it. This is the Python equivalent of what a C caller does: no per-input
+        encoding, no pointer array, only the tokenization and two table copies.
+        """
+        with self._lock:
+            self._ensure_open()
+            if len(buffer) == 0:
+                return TokenTextBatch(b"", array.array("I", [0]), array.array("I"), 0)
+            if not isinstance(offsets, array.array) or offsets.typecode not in ("I", "L"):
+                offsets = array.array("I", offsets)
+            text_count = len(offsets) - 1
+            if text_count < 1:
+                raise NexaloidError("offsets must hold at least two entries")
+            handle = ctypes.c_void_p()
+            self._check(
+                _LIB.nx_tokenize_packed_text_blob(
+                    self._engine,
+                    buffer,
+                    len(buffer),
+                    ctypes.cast(offsets.buffer_info()[0], ctypes.POINTER(ctypes.c_uint32)),
+                    text_count,
+                    int(mode),
+                    max(0, int(thread_count)),
+                    ctypes.byref(handle),
+                )
+            )
+            try:
+                size = int(_LIB.nx_token_text_blob_size(handle))
+                text_total = int(_LIB.nx_token_text_blob_text_count(handle))
+                token_count = int(_LIB.nx_token_text_blob_token_count(handle))
+                spans = array.array("I")
+                spans_ptr = _LIB.nx_token_text_blob_spans(handle)
+                if text_total:
+                    spans.frombytes(ctypes.string_at(spans_ptr, text_total * 8))
+                if size == 0:
+                    return TokenTextBatch(b"", array.array("I", [0]), spans, text_total)
+                blob = ctypes.string_at(_LIB.nx_token_text_blob(handle), size)
+                starts = array.array("I")
+                starts.frombytes(ctypes.string_at(_LIB.nx_token_text_blob_offsets(handle), (token_count + 1) * 4))
+                return TokenTextBatch(blob, starts, spans, text_total)
+            finally:
+                _LIB.nx_token_text_blob_free(handle)
+
     def _with_flat_batch(self, encoded, mode, thread_count, consume):
         """Run one flat batch call, hand the raw view to ``consume``, then release the handle.
 
