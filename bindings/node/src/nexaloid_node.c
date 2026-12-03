@@ -623,6 +623,162 @@ static void free_texts(char **texts, size_t *lens, size_t count) {
   free(lens);
 }
 
+/* Small byte copy: this build cannot resolve memcpy from the addon translation unit, and a
+ * volatile loop also stops the optimiser from reintroducing the call. */
+static void copy_bytes(void *destination, const void *source, size_t count) {
+  volatile unsigned char *to = (volatile unsigned char *)destination;
+  const volatile unsigned char *from = (const volatile unsigned char *)source;
+  for (size_t i = 0; i < count; i++) to[i] = from[i];
+}
+
+/* Read the texts argument into one packed UTF-8 buffer plus offsets.
+ *
+ * The previous reader did two napi calls and one malloc per string: one call to learn the
+ * length, one to copy, and a separate allocation each. Here each string goes into a reusable
+ * scratch buffer and is appended to a single growing buffer, so the common case is one napi
+ * call and no per-string allocation. The result feeds nx_tokenize_packed_text_blob directly.
+ */
+typedef struct {
+  char *buffer;
+  size_t length;
+  uint32_t *offsets; /* count + 1 entries: start of each text, then the total */
+  size_t count;
+} PackedTexts;
+
+static bool packed_reserve(PackedTexts *packed, size_t extra, size_t *capacity) {
+  if (packed->length + extra <= *capacity) return true;
+  size_t next = *capacity ? *capacity : (1u << 20);
+  while (next < packed->length + extra) next *= 2;
+  char *grown = (char *)realloc(packed->buffer, next);
+  if (!grown) return false;
+  packed->buffer = grown;
+  *capacity = next;
+  return true;
+}
+
+static bool read_packed_texts(napi_env env, napi_value array, PackedTexts *out) {
+  uint32_t count = 0;
+  if (!check_napi(env, napi_get_array_length(env, array, &count), "texts must be an array")) return false;
+
+  PackedTexts packed = {NULL, 0, NULL, count};
+  packed.offsets = (uint32_t *)calloc(count + 1, sizeof(uint32_t));
+  if (!packed.offsets) {
+    napi_throw_error(env, NULL, "out of memory");
+    return false;
+  }
+  size_t capacity = 0;
+  char *scratch = (char *)malloc(4096);
+  if (!scratch) {
+    free(packed.offsets);
+    napi_throw_error(env, NULL, "out of memory");
+    return false;
+  }
+
+  for (uint32_t i = 0; i < count; i++) {
+    packed.offsets[i] = (uint32_t)packed.length;
+    napi_value item;
+    if (!check_napi(env, napi_get_element(env, array, i, &item), "failed to read texts element")) goto fail;
+
+    size_t copied = 0;
+    if (!check_napi(env, napi_get_value_string_utf8(env, item, scratch, 4096, &copied), "texts must be strings")) {
+      goto fail;
+    }
+    if (copied == 4095) {
+      /* Possibly truncated: ask for the real length and copy straight into the buffer. */
+      size_t real = 0;
+      if (!check_napi(env, napi_get_value_string_utf8(env, item, NULL, 0, &real), "texts must be strings")) {
+        goto fail;
+      }
+      if (!packed_reserve(&packed, real + 1, &capacity)) {
+        napi_throw_error(env, NULL, "out of memory");
+        goto fail;
+      }
+      if (!check_napi(env, napi_get_value_string_utf8(env, item, packed.buffer + packed.length, real + 1, &copied),
+                      "texts must be strings")) {
+        goto fail;
+      }
+    } else {
+      if (!packed_reserve(&packed, copied + 1, &capacity)) {
+        napi_throw_error(env, NULL, "out of memory");
+        goto fail;
+      }
+      copy_bytes(packed.buffer + packed.length, scratch, copied);
+    }
+    packed.length += copied;
+  }
+  packed.offsets[count] = (uint32_t)packed.length;
+
+  free(scratch);
+  *out = packed;
+  return true;
+
+fail:
+  free(scratch);
+  free(packed.buffer);
+  free(packed.offsets);
+  return false;
+}
+
+static void free_packed_texts(PackedTexts *packed) {
+  free(packed->buffer);
+  free(packed->offsets);
+  packed->buffer = NULL;
+  packed->offsets = NULL;
+}
+
+/* Build the { blob, offsets, spans, texts } view from a batch handle. */
+static napi_value build_text_view(napi_env env, NxTokenTextBatch *batch) {
+  size_t size = nx_token_text_blob_size(batch);
+  size_t token_count = nx_token_text_blob_token_count(batch);
+  size_t text_count = nx_token_text_blob_text_count(batch);
+
+  napi_value result = NULL;
+  napi_value blob_value = NULL;
+  napi_value offsets_value = NULL;
+  napi_value spans_value = NULL;
+  napi_value texts_value = NULL;
+  napi_value offsets_buffer = NULL;
+  napi_value spans_buffer = NULL;
+  void *scratch = NULL;
+  void *offsets_data = NULL;
+  void *spans_data = NULL;
+
+  bool ok =
+      check_napi(env, napi_create_object(env, &result), "failed to create view") &&
+      check_napi(env,
+                 napi_create_buffer_copy(env, size, size ? nx_token_text_blob(batch) : "", &scratch, &blob_value),
+                 "failed to copy token blob") &&
+      check_napi(env,
+                 napi_create_arraybuffer(env, (token_count + 1) * sizeof(uint32_t), &offsets_data, &offsets_buffer),
+                 "failed to allocate offsets") &&
+      check_napi(env,
+                 napi_create_arraybuffer(env, (text_count * 2 + 1) * sizeof(uint32_t), &spans_data, &spans_buffer),
+                 "failed to allocate spans");
+
+  if (ok) {
+    if (token_count + 1) {
+      copy_bytes(offsets_data, nx_token_text_blob_offsets(batch), (token_count + 1) * sizeof(uint32_t));
+    }
+    if (text_count) {
+      copy_bytes(spans_data, nx_token_text_blob_spans(batch), text_count * 2 * sizeof(uint32_t));
+    }
+    ok = check_napi(env,
+                    napi_create_typedarray(env, napi_uint32_array, token_count + 1, offsets_buffer, 0, &offsets_value),
+                    "failed to wrap offsets") &&
+         check_napi(env,
+                    napi_create_typedarray(env, napi_uint32_array, text_count * 2, spans_buffer, 0, &spans_value),
+                    "failed to wrap spans");
+  }
+
+  if (ok) {
+    napi_create_uint32(env, (uint32_t)text_count, &texts_value);
+    ok = napi_set_named_property(env, result, "blob", blob_value) == napi_ok &&
+         napi_set_named_property(env, result, "offsets", offsets_value) == napi_ok &&
+         napi_set_named_property(env, result, "spans", spans_value) == napi_ok &&
+         napi_set_named_property(env, result, "texts", texts_value) == napi_ok;
+  }
+  return ok ? result : NULL;
+}
 static napi_value tokenizer_tokenize_batch(napi_env env, napi_callback_info info) {
   size_t argc = 4;
   napi_value argv[4];
@@ -709,23 +865,19 @@ static napi_value tokenizer_lcut_batch(napi_env env, napi_callback_info info) {
   if (argc > 1) napi_get_value_int32(env, argv[1], &mode);
   if (argc > 2) napi_get_value_uint32(env, argv[2], &threads);
 
-  char **texts = NULL;
-  size_t *lens = NULL;
-  size_t count = 0;
-  if (!read_texts(env, argv[0], &texts, &lens, &count)) return NULL;
+  PackedTexts packed = {NULL, 0, NULL, 0};
+  if (!read_packed_texts(env, argv[0], &packed)) return NULL;
 
   NxTokenTextBatch *batch = NULL;
-  NxStatus status = nx_tokenize_batch_text_blob(
-      tokenizer->engine, (const char *const *)texts, lens, count, (NxMode)mode, threads, &batch);
-  if (status != NX_OK) {
-    free_texts(texts, lens, count);
-    return throw_status(env, status);
-  }
+  NxStatus status = nx_tokenize_packed_text_blob(
+      tokenizer->engine, packed.buffer, packed.length, packed.offsets, packed.count, (NxMode)mode, threads, &batch);
+  size_t count = packed.count;
+  free_packed_texts(&packed);
+  if (status != NX_OK) return throw_status(env, status);
 
   napi_value rows;
   if (!check_napi(env, napi_create_array_with_length(env, count, &rows), "failed to create batch rows")) {
     nx_token_text_blob_free(batch);
-    free_texts(texts, lens, count);
     return NULL;
   }
   size_t size = nx_token_text_blob_size(batch);
@@ -737,52 +889,33 @@ static napi_value tokenizer_lcut_batch(napi_env env, napi_callback_info info) {
     napi_value row;
     if (!check_napi(env, napi_create_array_with_length(env, (size_t)spans[i].count, &row), "failed to create row")) {
       nx_token_text_blob_free(batch);
-      free_texts(texts, lens, count);
       return NULL;
     }
     for (uint32_t t = 0; t < spans[i].count; t++) {
       if (cursor >= end) break;
       const char *stop = cursor;
       while (stop < end && *stop != '\0') stop++;
-      if (stop >= end) stop = NULL;
-      if (!stop) break;
+      if (stop >= end) break;
       napi_value value;
       if (!check_napi(env, napi_create_string_utf8(env, cursor, (size_t)(stop - cursor), &value),
                       "failed to create token text")) {
         nx_token_text_blob_free(batch);
-        free_texts(texts, lens, count);
         return NULL;
       }
       if (!check_napi(env, napi_set_element(env, row, t, value), "failed to append token text")) {
         nx_token_text_blob_free(batch);
-        free_texts(texts, lens, count);
         return NULL;
       }
       cursor = stop + 1;
     }
     if (!check_napi(env, napi_set_element(env, rows, (uint32_t)i, row), "failed to append row")) {
       nx_token_text_blob_free(batch);
-      free_texts(texts, lens, count);
       return NULL;
     }
   }
 
   nx_token_text_blob_free(batch);
-  free_texts(texts, lens, count);
   return rows;
-}
-/* Zero-materialisation batch view for the Node addon.
- *
- * Copies the blob and both tables once, and returns them as a Buffer plus two typed arrays, so
- * a consumer that slices lazily pays the same as a C consumer over the same buffer.
- */
-/* Small byte copy: this build cannot resolve memcpy from the addon translation unit. */
-static void copy_bytes(void *destination, const void *source, size_t count) {
-  /* volatile stops the optimiser from rewriting this loop as a memcpy call, which this build
-   * cannot resolve from the addon translation unit. */
-  volatile unsigned char *to = (volatile unsigned char *)destination;
-  const volatile unsigned char *from = (const volatile unsigned char *)source;
-  for (size_t i = 0; i < count; i++) to[i] = from[i];
 }
 
 static napi_value tokenizer_lcut_batch_view(napi_env env, napi_callback_info info) {
@@ -801,74 +934,20 @@ static napi_value tokenizer_lcut_batch_view(napi_env env, napi_callback_info inf
   if (argc > 1) napi_get_value_int32(env, argv[1], &mode);
   if (argc > 2) napi_get_value_uint32(env, argv[2], &threads);
 
-  char **texts = NULL;
-  size_t *lens = NULL;
-  size_t count = 0;
-  if (!read_texts(env, argv[0], &texts, &lens, &count)) return NULL;
+  PackedTexts packed = {NULL, 0, NULL, 0};
+  if (!read_packed_texts(env, argv[0], &packed)) return NULL;
 
   NxTokenTextBatch *batch = NULL;
-  NxStatus status = nx_tokenize_batch_text_blob(
-      tokenizer->engine, (const char *const *)texts, lens, count, (NxMode)mode, threads, &batch);
-  if (status != NX_OK) {
-    free_texts(texts, lens, count);
-    return throw_status(env, status);
-  }
+  NxStatus status = nx_tokenize_packed_text_blob(
+      tokenizer->engine, packed.buffer, packed.length, packed.offsets, packed.count, (NxMode)mode, threads, &batch);
+  free_packed_texts(&packed);
+  if (status != NX_OK) return throw_status(env, status);
 
-  size_t size = nx_token_text_blob_size(batch);
-  size_t token_count = nx_token_text_blob_token_count(batch);
-  size_t text_count = nx_token_text_blob_text_count(batch);
-
-  napi_value result = NULL;
-  napi_value blob_value = NULL;
-  napi_value offsets_value = NULL;
-  napi_value spans_value = NULL;
-  napi_value texts_value = NULL;
-  napi_value offsets_buffer = NULL;
-  napi_value spans_buffer = NULL;
-  void *scratch = NULL;
-  void *offsets_data = NULL;
-  void *spans_data = NULL;
-
-  bool ok =
-      check_napi(env, napi_create_object(env, &result), "failed to create view") &&
-      check_napi(env,
-                 napi_create_buffer_copy(env, size, size ? nx_token_text_blob(batch) : "", &scratch, &blob_value),
-                 "failed to copy token blob") &&
-      /* Each table gets its own arraybuffer: the blob is a separate allocation. */
-      check_napi(env,
-                 napi_create_arraybuffer(env, (token_count + 1) * sizeof(uint32_t), &offsets_data, &offsets_buffer),
-                 "failed to allocate offsets") &&
-      check_napi(env,
-                 napi_create_arraybuffer(env, (text_count * 2 + 1) * sizeof(uint32_t), &spans_data, &spans_buffer),
-                 "failed to allocate spans");
-
-  if (ok) {
-    if (token_count + 1) {
-      copy_bytes(offsets_data, nx_token_text_blob_offsets(batch), (token_count + 1) * sizeof(uint32_t));
-    }
-    if (text_count) {
-      copy_bytes(spans_data, nx_token_text_blob_spans(batch), text_count * 2 * sizeof(uint32_t));
-    }
-    ok = check_napi(env,
-                    napi_create_typedarray(env, napi_uint32_array, token_count + 1, offsets_buffer, 0, &offsets_value),
-                    "failed to wrap offsets") &&
-         check_napi(env,
-                    napi_create_typedarray(env, napi_uint32_array, text_count * 2, spans_buffer, 0, &spans_value),
-                    "failed to wrap spans");
-  }
-
-  if (ok) {
-    napi_create_uint32(env, (uint32_t)text_count, &texts_value);
-    ok = napi_set_named_property(env, result, "blob", blob_value) == napi_ok &&
-         napi_set_named_property(env, result, "offsets", offsets_value) == napi_ok &&
-         napi_set_named_property(env, result, "spans", spans_value) == napi_ok &&
-         napi_set_named_property(env, result, "texts", texts_value) == napi_ok;
-  }
-
+  napi_value result = build_text_view(env, batch);
   nx_token_text_blob_free(batch);
-  free_texts(texts, lens, count);
-  return ok ? result : NULL;
+  return result;
 }
+
 static napi_value init(napi_env env, napi_value exports) {
   napi_property_descriptor methods[] = {
     {"tokenize", NULL, tokenizer_tokenize, NULL, NULL, NULL, napi_default, NULL},
