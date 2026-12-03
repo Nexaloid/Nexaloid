@@ -742,6 +742,55 @@ export fn nx_token_text_blob_spans(batch: ?*const NxTokenTextBatch) callconv(.c)
     return value.spans.ptr;
 }
 
+/// Tokenize inputs that already sit in one contiguous UTF-8 buffer.
+///
+/// `text_offsets` holds `text_count + 1` byte offsets into `buffer`. A caller that concatenated
+/// its inputs (a file, a socket, a packed column) passes them without building an array of
+/// pointers, which is the part foreign runtimes pay per item.
+export fn nx_tokenize_packed_text_blob(
+    engine: ?*NxEngine,
+    buffer: ?[*]const u8,
+    buffer_len: usize,
+    text_offsets: ?[*]const u32,
+    text_count: usize,
+    mode: c_int,
+    thread_count: u32,
+    out_batch: ?*?*NxTokenTextBatch,
+) callconv(.c) NxStatus {
+    const out = out_batch orelse return .invalid_config;
+    out.* = null;
+    const ptr = engine orelse return .invalid_config;
+    const data = buffer orelse return .invalid_config;
+    const offsets = text_offsets orelse return .invalid_config;
+    if (!abiLengthValid(buffer_len) or !abiLengthValid(text_count)) return .invalid_config;
+
+    // Materialise the pointer/length pair only inside the core; the caller never pays for it.
+    const pointers = ptr.allocator.alloc(?[*]const u8, text_count) catch return .out_of_memory;
+    defer ptr.allocator.free(pointers);
+    const lens = ptr.allocator.alloc(usize, text_count) catch return .out_of_memory;
+    defer ptr.allocator.free(lens);
+
+    var previous: u32 = 0;
+    for (0..text_count) |i| {
+        const start = offsets[i];
+        const end = offsets[i + 1];
+        if (end < start or end > buffer_len or start < previous) return .invalid_config;
+        previous = end;
+        pointers[i] = data + start;
+        lens[i] = end - start;
+    }
+
+    return nx_tokenize_batch_text_blob(
+        engine,
+        @ptrCast(pointers.ptr),
+        lens.ptr,
+        text_count,
+        mode,
+        thread_count,
+        out_batch,
+    );
+}
+
 export fn nx_token_text_blob_offsets(batch: ?*const NxTokenTextBatch) callconv(.c) ?[*]const u32 {
     const value = batch orelse return null;
     if (value.offsets.len == 0) return null;
