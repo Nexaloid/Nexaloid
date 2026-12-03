@@ -563,6 +563,14 @@ The command auto-detects an installed `jieba` package; otherwise pass `--jieba-d
 
 ```powershell
 python tools/nxdict_builder.py data/dict/nexaloid.tsv data/dict/nexaloid.nxdict
+
+The compiled dictionary is not committed: it is 78 MB, derived and deterministic, so it was
+costing 148 MB of history for two revisions. `tools/stage_assets.py` compiles it from
+`data/dict/nexaloid.tsv` when it is missing, which is what a fresh clone sees. The dictionary
+sources, format documentation and release artifacts live in the `NexaloidDict` repository;
+`python tools/sync_to_checkout.py --nexaloid ../Nexaloid` there places a prebuilt copy in this
+checkout when you would rather not spend the two seconds.
+
 ```
 
 The builder emits the `NXDICT2` layout: the double-array metadata keeps `(word_id, score)` and a trailing `uint16` POS array is indexed by `word_id - 1`. The loader still accepts legacy `NXDICT1` files, but their tokens resolve to `pos_id = 0`.

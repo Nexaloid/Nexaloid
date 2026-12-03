@@ -24,9 +24,38 @@ def copy_file(src: Path, dst: Path) -> None:
     shutil.copy2(src, dst)
 
 
+def ensure_dict() -> Path:
+    """Return the compiled dictionary, building it from the tracked source when it is absent.
+
+    Only the text dictionary is in source control: the compiled form is 78 MB, derived, and
+    deterministic, so a fresh clone compiles it once instead of downloading it forever.
+    """
+    built = ROOT / "data/dict/nexaloid.nxdict"
+    if built.is_file():
+        return built
+    source = ROOT / "data/dict/nexaloid.tsv"
+    if not source.is_file():
+        raise SystemExit(
+            f"missing {source}; the dictionary lives in the NexaloidDict repository "
+            "(tools/sync_to_checkout.py places it here)"
+        )
+    import subprocess
+    import sys
+
+    print(f"compiling {source.name} -> {built.name} (not in source control)")
+    result = subprocess.run(
+        [sys.executable, str(ROOT / "tools/nxdict_builder.py"), str(source), str(built)],
+        check=False,
+    )
+    if result.returncode != 0 or not built.is_file():
+        raise SystemExit("dictionary build failed")
+    return built
+
+
 def copy_dict(dst: Path, include_text: bool = True) -> None:
     src = ROOT / "data" / "dict"
     dst.mkdir(parents=True, exist_ok=True)
+    ensure_dict()
     names = ("nexaloid.tsv", "nexaloid.nxdict") if include_text else ("nexaloid.nxdict",)
     for name in names:
         copy_file(src / name, dst / name)

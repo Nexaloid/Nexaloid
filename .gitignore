@@ -19,6 +19,8 @@ bindings/rust/nexaloid-sys/data/entity/
 bindings/rust/nexaloid/data/entity/
 bindings/rust/nexaloid-sys-*/native/
 bindings/rust/**/target/
+# Built from nexaloid.tsv by tools/nxdict_builder.py; 78 MB and reproducible.
+data/dict/nexaloid.nxdict
 data/dict/generated/*
 !data/dict/generated/traditional.generated.tsv
 **/__pycache__/
