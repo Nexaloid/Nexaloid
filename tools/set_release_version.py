@@ -93,7 +93,16 @@ def set_core(version: str) -> None:
 
 
 def set_packages(version: str, py_version: str | None = None) -> None:
-    replace("bindings/python/pyproject.toml", r'version = "[^"]+"', f'version = "{py_version or version}"')
+    package_version = py_version or version
+    replace("bindings/python/pyproject.toml", r'version = "[^"]+"', f'version = "{package_version}"')
+    # The tokenizer depends on the data wheel by exact version, and the two are always released
+    # together, so the pin moves with the package and never drifts behind it.
+    replace(
+        "bindings/python/pyproject.toml",
+        r'dependencies = \["nexaloid-data==[^"\]]+"\]',
+        f'dependencies = ["nexaloid-data=={package_version}"]',
+    )
+    replace("bindings/python-data/pyproject.toml", r'version = "[^"]+"', f'version = "{package_version}"')
     # `^` must anchor at every line: the facade manifest starts with [package], so a pattern
     # without MULTILINE silently rewrote nothing.
     replace("bindings/rust/nexaloid/Cargo.toml", r'(?m)^version = "[^"]+"', f'version = "{version}"')
