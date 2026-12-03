@@ -520,7 +520,9 @@ jobs:
         run: zig build -Doptimize=ReleaseFast -Dcpu=baseline -Dtarget=${{ matrix.target.zig_target }}
         working-directory: core
       - name: Stage Rust runtime assets
-        run: python tools/stage_assets.py --rust-platform-crate --platform ${{ matrix.target.platform }} --zig-target ${{ matrix.target.zig_target }}
+        run: |
+          python tools/stage_assets.py --rust-data-only
+          python tools/stage_assets.py --rust-platform-crate --platform ${{ matrix.target.platform }} --zig-target ${{ matrix.target.zig_target }}
       - name: Run clean-directory smoke
         run: python tools/rust_portability_regression.py
 

@@ -180,7 +180,10 @@ jobs:
         run: zig build -Doptimize=ReleaseFast
         working-directory: core
       - name: Stage Rust package assets
-        run: python tools/stage_assets.py --rust-platform-crate --platform linux-x64 --zig-target x86_64-linux-gnu
+        # The dictionary and models ship in nexaloid-data, staged locally and gitignored.
+        run: |
+          python tools/stage_assets.py --rust-data-only
+          python tools/stage_assets.py --rust-platform-crate --platform linux-x64 --zig-target x86_64-linux-gnu
       - name: Test Rust binding
         run: cargo test --manifest-path bindings/rust/nexaloid/Cargo.toml
         env:
