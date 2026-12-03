@@ -28,7 +28,13 @@ fn profile_dir() -> PathBuf {
 }
 
 fn main() {
-    let source = PathBuf::from(env::var("CARGO_MANIFEST_DIR").unwrap()).join("data/entity");
+    // Prefer the directory announced by nexaloid-data; fall back to a locally staged tree so a
+    // checkout without the data crate staged still builds.
+    let source = env::var("DEP_NEXALOID_DATA_DATA_DIR")
+        .map(|dir| PathBuf::from(dir).join("entity"))
+        .unwrap_or_else(|_| {
+            PathBuf::from(env::var("CARGO_MANIFEST_DIR").unwrap()).join("data/entity")
+        });
     let destination = profile_dir().join("nexaloid-data/entity");
     for name in [
         "entity_bmes_perceptron.nxbmes",
