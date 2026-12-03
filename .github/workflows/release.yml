@@ -137,10 +137,12 @@ jobs:
           rm bindings/python/dist/*.whl
           mv bindings/python/wheelhouse/*.whl bindings/python/dist/
       - name: Build data wheel for the test install
-        run: python -m build --wheel --outdir bindings/python/dist
+        run: python -m build --wheel
         working-directory: bindings/python-data
       - name: Install Python wheel and data
-        run: python -m pip install --force-reinstall --no-index --find-links bindings/python/dist nexaloid
+        run: |
+          python -m pip install --force-reinstall --no-index \
+            --find-links bindings/python/dist --find-links bindings/python-data/dist nexaloid
         shell: bash
       - name: Regression test Python binding
         run: |
@@ -169,7 +171,7 @@ jobs:
       - name: Install Python build tools
         run: python -m pip install build==1.4.4
       - name: Stage data package
-        run: python tools/stage_assets.py --no-python-data
+        run: python tools/stage_assets.py --data-only
       - name: Build data wheel
         run: python -m build --wheel
         working-directory: bindings/python-data
