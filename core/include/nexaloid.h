@@ -318,6 +318,22 @@ const uint32_t *nx_token_text_blob_offsets(const NxTokenTextBatch *batch);
 
 void nx_token_text_blob_free(NxTokenTextBatch *batch);
 
+/* Same result, for inputs that already sit in one contiguous UTF-8 buffer.
+
+   `text_offsets` holds `text_count + 1` byte offsets into `buffer`. A caller that concatenated
+   its inputs (a file, a socket, a packed column) passes them without building an array of
+   pointers, which is the part a foreign runtime pays per item. */
+NxStatus nx_tokenize_packed_text_blob(
+    NxEngine *engine,
+    const char *buffer,
+    size_t buffer_len,
+    const uint32_t *text_offsets,
+    size_t text_count,
+    NxMode mode,
+    uint32_t thread_count,
+    NxTokenTextBatch **out_batch
+);
+
 /* Reload a user dictionary overlay. Not safe to run concurrently with any
    operation on the same engine. Text and NXDICT inputs are capped at 512 MiB;
    text lines are capped at 1 MiB. Validation is transactional: an error leaves
