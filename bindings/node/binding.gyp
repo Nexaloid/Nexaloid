@@ -8,7 +8,8 @@
         ["OS==\"win\"", {
           "libraries": [
             "<(module_root_dir)/../../core/zig-out/lib/nexaloid.lib",
-            "ucrt.lib"
+            "ucrt.lib",
+            "vcruntime.lib"
           ]
         }],
         ["OS==\"linux\"", {
