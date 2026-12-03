@@ -4,14 +4,14 @@ version = 4
 
 [[package]]
 name = "nexaloid"
-version = "2026.1202.3"
+version = "2026.1202.4"
 dependencies = [
  "nexaloid-sys",
 ]
 
 [[package]]
 name = "nexaloid-sys"
-version = "1.0.4"
+version = "1.0.5"
 dependencies = [
  "nexaloid-sys-darwin-arm64",
  "nexaloid-sys-darwin-x64",
@@ -26,36 +26,36 @@ dependencies = [
 
 [[package]]
 name = "nexaloid-sys-darwin-arm64"
-version = "1.0.4"
+version = "1.0.5"
 
 [[package]]
 name = "nexaloid-sys-darwin-x64"
-version = "1.0.4"
+version = "1.0.5"
 
 [[package]]
 name = "nexaloid-sys-linux-arm64"
-version = "1.0.4"
+version = "1.0.5"
 
 [[package]]
 name = "nexaloid-sys-linux-armv7"
-version = "1.0.4"
+version = "1.0.5"
 
 [[package]]
 name = "nexaloid-sys-linux-musl"
-version = "1.0.4"
+version = "1.0.5"
 
 [[package]]
 name = "nexaloid-sys-linux-x64"
-version = "1.0.4"
+version = "1.0.5"
 
 [[package]]
 name = "nexaloid-sys-riscv64"
-version = "1.0.4"
+version = "1.0.5"
 
 [[package]]
 name = "nexaloid-sys-windows-arm64"
-version = "1.0.4"
+version = "1.0.5"
 
 [[package]]
 name = "nexaloid-sys-windows-x64"
-version = "1.0.4"
+version = "1.0.5"

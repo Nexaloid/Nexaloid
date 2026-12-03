@@ -24,10 +24,11 @@ def copy_file(src: Path, dst: Path) -> None:
     shutil.copy2(src, dst)
 
 
-def copy_dict(dst: Path) -> None:
+def copy_dict(dst: Path, include_text: bool = True) -> None:
     src = ROOT / "data" / "dict"
     dst.mkdir(parents=True, exist_ok=True)
-    for name in ("nexaloid.tsv", "nexaloid.nxdict"):
+    names = ("nexaloid.tsv", "nexaloid.nxdict") if include_text else ("nexaloid.nxdict",)
+    for name in names:
         copy_file(src / name, dst / name)
 
 
@@ -155,11 +156,27 @@ def ensure_plugin_libs(
     return libs
 
 
-def stage_python() -> None:
-    pkg = ROOT / "bindings/python/src/nexaloid"
-    copy_dict(pkg / "data/dict")
+def stage_python_data() -> None:
+    """Fill the nexaloid-data package, which publishes the dictionary and models.
+
+    This is the only distribution that carries data now; the platform wheels stay small.
+    """
+    pkg = ROOT / "bindings/python-data/src/nexaloid_data"
+    # Only the binary dictionary ships: the text form is what it is built from, and no runtime
+    # path reads it.
+    copy_dict(pkg / "data/dict", include_text=False)
     copy_hmm(pkg / "data/hmm")
     copy_entity(pkg / "data/entity")
+
+
+def stage_python(include_data: bool = True) -> None:
+    pkg = ROOT / "bindings/python/src/nexaloid"
+    if include_data:
+        # Local development keeps data inside the package so a plain source checkout works.
+        copy_dict(pkg / "data/dict")
+        copy_hmm(pkg / "data/hmm")
+        copy_entity(pkg / "data/entity")
+    stage_python_data()
     for src in core_libs():
         if src.suffix != ".lib":
             copy_file(src, pkg / "native" / src.name)
@@ -225,6 +242,11 @@ def main() -> None:
     parser.add_argument("--zig-target")
     parser.add_argument("--rust-only", action="store_true")
     parser.add_argument("--rust-platform-crate", action="store_true")
+    parser.add_argument(
+        "--no-python-data",
+        action="store_true",
+        help="do not embed data in the nexaloid package (release wheels)",
+    )
     args = parser.parse_args()
     if args.rust_platform_crate:
         if args.platform is None:
@@ -234,7 +256,7 @@ def main() -> None:
     if args.rust_only:
         stage_rust(args.platform, args.zig_target)
         return
-    stage_python()
+    stage_python(include_data=not args.no_python_data)
     stage_rust(args.platform, args.zig_target)
     stage_node(args.node_addon)
 

@@ -138,9 +138,34 @@ _MAX_HMM_SEARCH_CHARS = 256
 _MAX_HMM_SEARCH_CACHE = 1024
 
 
+def _data_package_dir(name: str) -> Path | None:
+    """Path inside the installed nexaloid-data distribution, or None when it is absent."""
+    try:
+        import nexaloid_data  # noqa: PLC0415 - optional dependency of a source checkout
+    except ImportError:
+        return None
+    base = nexaloid_data.data_dir()
+    return base / name
+
+
+def _require(path: Path, what: str) -> Path:
+    if not path.exists():
+        raise FileNotFoundError(
+            f"{what} not found at {path}. Install the data package (pip install nexaloid-data) "
+            "or point NEXALOID_DATA_DIR at a directory holding dict/, hmm/ and entity/."
+        )
+    return path
+
+
 def _resolve_dict_path(dict_path: str | os.PathLike[str] | None) -> Path:
     if dict_path is not None:
         return Path(dict_path)
+    override = os.environ.get("NEXALOID_DATA_DIR")
+    if override:
+        candidate = Path(override) / "dict" / "nexaloid.nxdict"
+        if candidate.is_file():
+            return candidate
+        return _require(Path(override) / "dict" / "nexaloid.tsv", "dictionary")
     repo_built = _REPO_DICT_DIR / "nexaloid.nxdict"
     if repo_built.exists():
         return repo_built
@@ -151,21 +176,36 @@ def _resolve_dict_path(dict_path: str | os.PathLike[str] | None) -> Path:
         return _BUILT_DICT
     if _BUILT_TEXT_DICT.exists():
         return _BUILT_TEXT_DICT
-    return repo_text
+    shipped = _data_package_dir("dict")
+    if shipped is not None:
+        binary = shipped / "nexaloid.nxdict"
+        if binary.is_file():
+            return binary
+        return _require(shipped / "nexaloid.tsv", "dictionary")
+    return _require(_REPO_DICT_DIR / "nexaloid.tsv", "dictionary")
+
+
+def _data_dir(preferred_repo: Path, packaged: Path, shipped_name: str) -> Path:
+    """Repository copy first, then the staged package copy, then the installed data package."""
+    if preferred_repo.is_dir():
+        return preferred_repo
+    if packaged.is_dir():
+        return packaged
+    shipped = _data_package_dir(shipped_name)
+    if shipped is not None:
+        return shipped
+    raise FileNotFoundError(
+        f"{shipped_name} data not found. Install nexaloid-data, or point NEXALOID_DATA_DIR at a "
+        "directory holding dict/, hmm/ and entity/."
+    )
 
 
 def hmm_artifact_path() -> Path:
-    repo_artifact = _REPO_HMM_DIR / _HMM_ARTIFACT
-    if repo_artifact.exists():
-        return repo_artifact
-    return _HMM_DIR / _HMM_ARTIFACT
+    return _data_dir(_REPO_HMM_DIR, _HMM_DIR, "hmm") / _HMM_ARTIFACT
 
 
 def hmm_manifest_path() -> Path:
-    repo_manifest = _REPO_HMM_DIR / _HMM_MANIFEST
-    if repo_manifest.exists():
-        return repo_manifest
-    return _HMM_DIR / _HMM_MANIFEST
+    return _data_dir(_REPO_HMM_DIR, _HMM_DIR, "hmm") / _HMM_MANIFEST
 
 
 def hmm_manifest() -> dict:
@@ -243,17 +283,11 @@ def hmm_plugin_config(artifact: Path | None = None) -> str:
 
 
 def entity_artifact_path() -> Path:
-    repo_artifact = _REPO_ENTITY_DIR / _ENTITY_ARTIFACT
-    if repo_artifact.exists():
-        return repo_artifact
-    return _ENTITY_DIR / _ENTITY_ARTIFACT
+    return _data_dir(_REPO_ENTITY_DIR, _ENTITY_DIR, "entity") / _ENTITY_ARTIFACT
 
 
 def entity_manifest_path() -> Path:
-    repo_manifest = _REPO_ENTITY_DIR / _ENTITY_MANIFEST
-    if repo_manifest.exists():
-        return repo_manifest
-    return _ENTITY_DIR / _ENTITY_MANIFEST
+    return _data_dir(_REPO_ENTITY_DIR, _ENTITY_DIR, "entity") / _ENTITY_MANIFEST
 
 
 def entity_manifest() -> dict:

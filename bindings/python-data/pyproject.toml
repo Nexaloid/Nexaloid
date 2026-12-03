@@ -1,0 +1,17 @@
+[build-system]
+requires = ["setuptools==80.9.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "nexaloid-data"
+version = "2026.1202.4"
+description = "Runtime data (dictionary, HMM and entity models) for the Nexaloid tokenizer"
+readme = "README.md"
+license = "Apache-2.0"
+requires-python = ">=3.9"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+nexaloid_data = ["data/dict/*", "data/hmm/*", "data/entity/*"]
