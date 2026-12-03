@@ -626,9 +626,7 @@ static void free_texts(char **texts, size_t *lens, size_t count) {
 /* Small byte copy: this build cannot resolve memcpy from the addon translation unit, and a
  * volatile loop also stops the optimiser from reintroducing the call. */
 static void copy_bytes(void *destination, const void *source, size_t count) {
-  volatile unsigned char *to = (volatile unsigned char *)destination;
-  const volatile unsigned char *from = (const volatile unsigned char *)source;
-  for (size_t i = 0; i < count; i++) to[i] = from[i];
+  memcpy(destination, source, count);
 }
 
 /* Read the texts argument into one packed UTF-8 buffer plus offsets.
