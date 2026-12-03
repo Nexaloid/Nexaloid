@@ -656,6 +656,13 @@ static bool packed_reserve(PackedTexts *packed, size_t extra, size_t *capacity) 
   return true;
 }
 
+/* Copy each string straight into the packed buffer.
+
+ * The previous version staged through a scratch buffer and then copied with a volatile byte loop
+ * (required because this build cannot link memcpy). Writing directly into the destination removes
+ * both steps: napi writes the bytes where they belong, and a truncation is detected by comparing
+ * the returned length with the space that was offered.
+ */
 static bool read_packed_texts(napi_env env, napi_value array, PackedTexts *out) {
   uint32_t count = 0;
   if (!check_napi(env, napi_get_array_length(env, array, &count), "texts must be an array")) return false;
@@ -667,24 +674,26 @@ static bool read_packed_texts(napi_env env, napi_value array, PackedTexts *out) 
     return false;
   }
   size_t capacity = 0;
-  char *scratch = (char *)malloc(4096);
-  if (!scratch) {
-    free(packed.offsets);
-    napi_throw_error(env, NULL, "out of memory");
-    return false;
-  }
+  /* Keep a floor of free space so ordinary sentences never need a retry. */
+  const size_t floor = 256;
 
   for (uint32_t i = 0; i < count; i++) {
     packed.offsets[i] = (uint32_t)packed.length;
     napi_value item;
     if (!check_napi(env, napi_get_element(env, array, i, &item), "failed to read texts element")) goto fail;
-
-    size_t copied = 0;
-    if (!check_napi(env, napi_get_value_string_utf8(env, item, scratch, 4096, &copied), "texts must be strings")) {
+    if (!packed_reserve(&packed, floor, &capacity)) {
+      napi_throw_error(env, NULL, "out of memory");
       goto fail;
     }
-    if (copied == 4095) {
-      /* Possibly truncated: ask for the real length and copy straight into the buffer. */
+
+    size_t available = capacity - packed.length;
+    size_t copied = 0;
+    if (!check_napi(env, napi_get_value_string_utf8(env, item, packed.buffer + packed.length, available, &copied),
+                    "texts must be strings")) {
+      goto fail;
+    }
+    if (copied + 1 >= available) {
+      /* Possibly truncated: ask for the exact length and rewrite the string. */
       size_t real = 0;
       if (!check_napi(env, napi_get_value_string_utf8(env, item, NULL, 0, &real), "texts must be strings")) {
         goto fail;
@@ -693,32 +702,24 @@ static bool read_packed_texts(napi_env env, napi_value array, PackedTexts *out) 
         napi_throw_error(env, NULL, "out of memory");
         goto fail;
       }
-      if (!check_napi(env, napi_get_value_string_utf8(env, item, packed.buffer + packed.length, real + 1, &copied),
+      if (!check_napi(env,
+                      napi_get_value_string_utf8(env, item, packed.buffer + packed.length, real + 1, &copied),
                       "texts must be strings")) {
         goto fail;
       }
-    } else {
-      if (!packed_reserve(&packed, copied + 1, &capacity)) {
-        napi_throw_error(env, NULL, "out of memory");
-        goto fail;
-      }
-      copy_bytes(packed.buffer + packed.length, scratch, copied);
     }
     packed.length += copied;
   }
   packed.offsets[count] = (uint32_t)packed.length;
 
-  free(scratch);
   *out = packed;
   return true;
 
 fail:
-  free(scratch);
   free(packed.buffer);
   free(packed.offsets);
   return false;
 }
-
 static void free_packed_texts(PackedTexts *packed) {
   free(packed->buffer);
   free(packed->offsets);
@@ -948,6 +949,133 @@ static napi_value tokenizer_lcut_batch_view(napi_env env, napi_callback_info inf
   return result;
 }
 
+/* Buffer entry points.
+
+ * Every string has to cross the napi boundary individually, which is ~1.2 us per text and is the
+ * whole of Node's remaining gap. A caller that already holds UTF-8 bytes - a file, a socket, a
+ * packed column - can hand over one Buffer plus its offset table instead, leaving nothing to
+ * extract. This is the Node equivalent of what the C consumer does.
+ */
+static bool read_packed_from_buffer(napi_env env, napi_value buffer_value, napi_value offsets_value,
+                                    PackedTexts *out) {
+  void *data = NULL;
+  size_t length = 0;
+  if (!check_napi(env, napi_get_buffer_info(env, buffer_value, &data, &length), "buffer must be a Buffer")) {
+    return false;
+  }
+  napi_typedarray_type type;
+  size_t offset_count = 0;
+  void *offset_data = NULL;
+  napi_value arraybuffer;
+  size_t byte_offset = 0;
+  if (!check_napi(env, napi_get_typedarray_info(env, offsets_value, &type, &offset_count, &offset_data,
+                                                &arraybuffer, &byte_offset),
+                  "offsets must be a Uint32Array")) {
+    return false;
+  }
+  if (type != napi_uint32_array || offset_count < 1) {
+    napi_throw_type_error(env, NULL, "offsets must be a non-empty Uint32Array");
+    return false;
+  }
+  out->buffer = (char *)data;
+  out->length = length;
+  out->offsets = (uint32_t *)offset_data;
+  out->count = offset_count - 1;
+  return true;
+}
+
+static napi_value tokenizer_lcut_batch_view_buffer(napi_env env, napi_callback_info info) {
+  size_t argc = 3;
+  napi_value argv[3];
+  napi_value self;
+  if (!check_napi(env, napi_get_cb_info(env, info, &argc, argv, &self, NULL), "failed to read arguments")) return NULL;
+  NodeTokenizer *tokenizer = NULL;
+  if (!check_napi(env, napi_unwrap(env, self, (void **)&tokenizer), "invalid Tokenizer receiver")) return NULL;
+  if (argc < 2) {
+    napi_throw_type_error(env, NULL, "lcutBatchViewBuffer(buffer, offsets, threads) requires buffer and offsets");
+    return NULL;
+  }
+  uint32_t threads = 0;
+  if (argc > 2) napi_get_value_uint32(env, argv[2], &threads);
+
+  PackedTexts packed = {NULL, 0, NULL, 0};
+  if (!read_packed_from_buffer(env, argv[0], argv[1], &packed)) return NULL;
+
+  NxTokenTextBatch *batch = NULL;
+  NxStatus status = nx_tokenize_packed_text_blob(
+      tokenizer->engine, packed.buffer, packed.length, packed.offsets, packed.count, NX_MODE_ACCURATE, threads,
+      &batch);
+  if (status != NX_OK) return throw_status(env, status);
+  napi_value result = build_text_view(env, batch);
+  nx_token_text_blob_free(batch);
+  return result;
+}
+
+static napi_value tokenizer_lcut_batch_buffer(napi_env env, napi_callback_info info) {
+  size_t argc = 3;
+  napi_value argv[3];
+  napi_value self;
+  if (!check_napi(env, napi_get_cb_info(env, info, &argc, argv, &self, NULL), "failed to read arguments")) return NULL;
+  NodeTokenizer *tokenizer = NULL;
+  if (!check_napi(env, napi_unwrap(env, self, (void **)&tokenizer), "invalid Tokenizer receiver")) return NULL;
+  if (argc < 2) {
+    napi_throw_type_error(env, NULL, "lcutBatchBuffer(buffer, offsets, threads) requires buffer and offsets");
+    return NULL;
+  }
+  uint32_t threads = 0;
+  if (argc > 2) napi_get_value_uint32(env, argv[2], &threads);
+
+  PackedTexts packed = {NULL, 0, NULL, 0};
+  if (!read_packed_from_buffer(env, argv[0], argv[1], &packed)) return NULL;
+
+  NxTokenTextBatch *batch = NULL;
+  NxStatus status = nx_tokenize_packed_text_blob(
+      tokenizer->engine, packed.buffer, packed.length, packed.offsets, packed.count, NX_MODE_ACCURATE, threads,
+      &batch);
+  if (status != NX_OK) return throw_status(env, status);
+
+  size_t count = packed.count;
+  napi_value rows;
+  if (!check_napi(env, napi_create_array_with_length(env, count, &rows), "failed to create batch rows")) {
+    nx_token_text_blob_free(batch);
+    return NULL;
+  }
+  size_t size = nx_token_text_blob_size(batch);
+  const char *blob = nx_token_text_blob(batch);
+  const NxTokenSpan *spans = nx_token_text_blob_spans(batch);
+  const char *cursor = blob;
+  const char *end = blob + size;
+  for (size_t i = 0; i < count; i++) {
+    napi_value row;
+    if (!check_napi(env, napi_create_array_with_length(env, (size_t)spans[i].count, &row), "failed to create row")) {
+      nx_token_text_blob_free(batch);
+      return NULL;
+    }
+    for (uint32_t t = 0; t < spans[i].count; t++) {
+      if (cursor >= end) break;
+      const char *stop = cursor;
+      while (stop < end && *stop != '\0') stop++;
+      if (stop >= end) break;
+      napi_value value;
+      if (!check_napi(env, napi_create_string_utf8(env, cursor, (size_t)(stop - cursor), &value),
+                      "failed to create token text")) {
+        nx_token_text_blob_free(batch);
+        return NULL;
+      }
+      if (!check_napi(env, napi_set_element(env, row, t, value), "failed to append token text")) {
+        nx_token_text_blob_free(batch);
+        return NULL;
+      }
+      cursor = stop + 1;
+    }
+    if (!check_napi(env, napi_set_element(env, rows, (uint32_t)i, row), "failed to append row")) {
+      nx_token_text_blob_free(batch);
+      return NULL;
+    }
+  }
+  nx_token_text_blob_free(batch);
+  return rows;
+}
 static napi_value init(napi_env env, napi_value exports) {
   napi_property_descriptor methods[] = {
     {"tokenize", NULL, tokenizer_tokenize, NULL, NULL, NULL, napi_default, NULL},
@@ -960,13 +1088,15 @@ static napi_value init(napi_env env, napi_value exports) {
     {"clearRules", NULL, tokenizer_clear_rules, NULL, NULL, NULL, napi_default, NULL},
     {"tokenizeBatch", NULL, tokenizer_tokenize_batch, NULL, NULL, NULL, napi_default, NULL},
     {"lcutBatch", NULL, tokenizer_lcut_batch, NULL, NULL, NULL, napi_default, NULL},
-    {"lcutBatchView", NULL, tokenizer_lcut_batch_view, NULL, NULL, NULL, napi_default, NULL}
+    {"lcutBatchView", NULL, tokenizer_lcut_batch_view, NULL, NULL, NULL, napi_default, NULL},
+    {"lcutBatchBuffer", NULL, tokenizer_lcut_batch_buffer, NULL, NULL, NULL, napi_default, NULL},
+    {"lcutBatchViewBuffer", NULL, tokenizer_lcut_batch_view_buffer, NULL, NULL, NULL, napi_default, NULL}
   };
 
   napi_value ctor;
   if (!check_napi(
           env,
-          napi_define_class(env, "Tokenizer", NAPI_AUTO_LENGTH, tokenizer_new, NULL, 11, methods, &ctor),
+          napi_define_class(env, "Tokenizer", NAPI_AUTO_LENGTH, tokenizer_new, NULL, 13, methods, &ctor),
           "failed to define Tokenizer class")) return NULL;
   if (!check_napi(env, napi_create_reference(env, ctor, 1, &tokenizer_ctor), "failed to retain Tokenizer class")) {
     return NULL;
