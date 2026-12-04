@@ -5,3 +5,19 @@
 南京市长江大桥	南京市 长江大桥
 用户登录后台查看数据	用户登录 后台 查看 数据
 👩‍💻👍🏽❤️1️⃣	👩‍💻 👍🏽 ❤️ 1️⃣
+# demote.tsv coverage: these words must stay whole after their scores were raised
+# from -20 to -8.9 (see selfdocs/architecture.md, "demote.tsv 分数")
+没有什么问题	没有 什么 问题
+他和我一样	他 和 我 一样
+怎么回事	怎么回事
+哈哈哈	哈哈哈
+还是不行	还是 不行
+一般都可以	一般 都 可以
+这样就可以	这样 就 可以
+# base-word gap fill: frequent words that were missing from the word list
+这款卫衣薄款很舒服	这 款 卫衣 薄款 很 舒服
+泳镜起雾了	泳镜 起 雾 了
+兔毛容易钻毛	兔毛 容易 钻毛
+又是一本同款烂书	又 是 一本 同款 烂书
+这个差评我不接受	这个 差评 我 不 接受
+好啊这是真的	好啊 这是 真的

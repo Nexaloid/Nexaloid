@@ -10,12 +10,15 @@ CASES = ROOT / "data" / "regression" / "real_text.tsv"
 
 
 def main() -> int:
+    cases = [
+        line
+        for line in CASES.read_text(encoding="utf-8").splitlines()
+        if line and not line.startswith("#")
+    ]
     tokenizer = Tokenizer()
     failures = []
     try:
-        for line in CASES.read_text(encoding="utf-8").splitlines():
-            if not line or line.startswith("#"):
-                continue
+        for line in cases:
             text, expected = line.split("\t", 1)
             actual = " ".join(token.text for token in tokenizer.tokenize(text))
             if actual != expected:
@@ -24,7 +27,7 @@ def main() -> int:
         tokenizer.close()
     for failure in failures:
         print(f"FAIL\t{failure}")
-    print(f"real_text_regression\t{len(CASES.read_text(encoding='utf-8').splitlines()) - 1 - len(failures)}/{sum(1 for x in CASES.read_text(encoding='utf-8').splitlines() if x and not x.startswith('#'))}")
+    print(f"real_text_regression\t{len(cases) - len(failures)}/{len(cases)}")
     return 1 if failures else 0
 
 
