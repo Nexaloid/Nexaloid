@@ -105,6 +105,14 @@ def set_core(version: str) -> None:
         r'nexaloid-sys-([a-z0-9-]+) = \{ version = "[^"]+", path = "../nexaloid-sys-\1" \}',
         rf'nexaloid-sys-\1 = {{ version = "={version}", path = "../nexaloid-sys-\1" }}',
     )
+    # The facade's requirement on the shim crate and on the data crate name versions, so they move
+    # with the release; leaving a range behind makes the crate unresolvable against itself.
+    replace(
+        "bindings/rust/nexaloid/Cargo.toml",
+        r'nexaloid-sys = \{ version = "[^"]+", path = "\.\./nexaloid-sys" \}',
+        f'nexaloid-sys = {{ version = "={version}", path = "../nexaloid-sys" }}',
+    )
+
     # The data crate carries the dictionary; it tracks the core version like the shims do.
     replace("bindings/rust/nexaloid-data/Cargo.toml", r'version = "[^"]+"', f'version = "{version}"')
     for manifest in ("bindings/rust/nexaloid-sys/Cargo.toml", "bindings/rust/nexaloid/Cargo.toml"):
