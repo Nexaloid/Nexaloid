@@ -45,3 +45,7 @@ build/nexaloid-data-crate/
 bindings/go/nexaloid/data/
 # Windows import library produced by tools/build_node_addon.py.
 bindings/node/nexaloid_node.lib
+
+# Local scratch and the archives uploaded to a release; the release page is the copy of record.
+.temp/
+release/
