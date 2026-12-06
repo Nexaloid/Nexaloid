@@ -49,3 +49,4 @@ bindings/node/nexaloid_node.lib
 # Local scratch and the archives uploaded to a release; the release page is the copy of record.
 .temp/
 release/
+out.txt

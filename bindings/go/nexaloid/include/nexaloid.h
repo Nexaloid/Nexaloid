@@ -198,7 +198,9 @@ NxStatus nx_engine_new(const NxConfig *config, NxEngine **out_engine);
 /* Create an engine bound to a language profile, given its BCP 47 tag ("en", "ja",
    "zh-Hant", ...). An unknown tag returns NX_STATUS_INVALID_CONFIG rather than
    silently falling back, because the wrong profile yields wrong segmentation
-   instead of an error.
+   instead of an error. A NULL or empty tag is refused for the same reason: this
+   call does not default, `nx_engine_new` is the default engine, and the diagnostic
+   says which of the two mistakes was made.
 
    The profile decides how text is folded, how units may be cut, and how search
    expands. The lexicon loaded into the engine must have been built with the same
@@ -256,7 +258,12 @@ NxStatus nx_engine_new_from_profile(
 
    `NxToken.script` reports a token's writing system; this reports the language
    policy that system falls under for this engine, including a profile a language
-   pack registered. Returns NULL when the id is out of range. */
+   pack registered. Returns NULL when the id is out of range.
+
+   A script no profile claims resolves to "und" rather than to an invented tag, and
+   its text still tokenizes: the tokens partition the input and each carries its
+   script, cut at grapheme-cluster (or locked-run) granularity instead of at words.
+   `load_profile` or a language pack is what turns that into word segmentation. */
 const char *nx_engine_profile_tag_for_script(NxEngine *engine, uint16_t script_id);
 
 /* Number of lexicons attached to the engine, including the primary one. */
@@ -314,7 +321,13 @@ NxStatus nx_load_language_pack(NxEngine *engine, const char *pack_dir, const cha
    `costs` is row-major `rows * cols`; entry [left][right] is added when a word
    whose pos_id is `left` is followed by one whose pos_id is `right`. Values are
    scores: larger makes the transition more likely. Class 0 covers rule and unknown
-   edges. Without a table the decoder uses the unigram fast path. */
+   edges. Without a table the decoder uses the unigram fast path.
+
+   `cost_count` is the length of the buffer and must be at least `rows * cols`,
+   which is what the call reads. It is checked: a buffer that is too short is
+   refused with a message naming both numbers, instead of being read past its end.
+   Passing more than `rows * cols` is allowed and ignored. Dimensions above 65535 or
+   zero are refused, and a non-finite cost is refused by index. */
 NxStatus nx_set_bigram_matrix(
     NxEngine *engine, const float *costs, size_t cost_count, uint32_t rows, uint32_t cols);
 
