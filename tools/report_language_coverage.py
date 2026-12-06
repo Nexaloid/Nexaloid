@@ -189,6 +189,11 @@ def main() -> int:
 
     content = render()
     if args.check:
+        if not DOC.parent.is_dir():
+            # The document lives in the workspace docs repository, which is not part of this one and
+            # is not checked out by CI. Absent is not stale.
+            print("skipping the coverage check: NexaloidDocs is not checked out here")
+            return 0
         existing = DOC.read_text(encoding="utf-8") if DOC.is_file() else ""
         if existing != content:
             print(f"{DOC} is stale; run tools/report_language_coverage.py")
