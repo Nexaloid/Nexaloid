@@ -1,5 +1,6 @@
 const std = @import("std");
 const types = @import("../types.zig");
+const lookup = @import("../unicode/lookup.zig");
 const builtin_rules = @import("builtin_rules.zig");
 const custom_rules = @import("custom_rules.zig");
 const rule_config = @import("rule_config.zig");
@@ -22,10 +23,33 @@ pub fn matchAll(chars: []const types.NxChar, ctx: anytype, comptime emit: anytyp
 }
 
 pub fn matchAllConfig(chars: []const types.NxChar, config: *const RuleConfig, ctx: anytype, comptime emit: anytype) !void {
-    return matchAllConfigCustom(chars, config, null, ctx, emit);
+    return matchAllConfigCustom(chars, config, null, .{ .allowed = &.{} }, ctx, emit);
 }
 
-pub fn matchAllConfigCustom(chars: []const types.NxChar, config: *const RuleConfig, custom_rules_config: ?*const CustomRules, ctx: anytype, comptime emit: anytype) !void {
+/// Which scripts may be merged into one rule-level "word" run.
+///
+/// The letter-run rule is what keeps a spaced-script word whole (including its
+/// combining marks). It must not fire for scripts whose profile segments with a
+/// lattice instead of spaces — Thai, Khmer, and Myanmar would otherwise collapse to a
+/// single token whose length is decided by where the marks happen to fall.
+pub const LetterRuns = struct {
+    allowed: []const bool,
+
+    pub fn permits(self: LetterRuns, script: u16) bool {
+        if (self.allowed.len == 0) return true;
+        if (script >= self.allowed.len) return false;
+        return self.allowed[script];
+    }
+};
+
+pub fn matchAllConfigCustom(
+    chars: []const types.NxChar,
+    config: *const RuleConfig,
+    custom_rules_config: ?*const CustomRules,
+    letter_runs: LetterRuns,
+    ctx: anytype,
+    comptime emit: anytype,
+) !void {
     var custom_match_budget: usize = max_custom_match_states;
     var i: usize = 0;
     while (i < chars.len) {
@@ -45,6 +69,10 @@ pub fn matchAllConfigCustom(chars: []const types.NxChar, config: *const RuleConf
             i += 1;
             continue;
         }
+        if (!letter_runs.permits(chars[i].script)) {
+            i += 1;
+            continue;
+        }
 
         const start = i;
         var end = i;
@@ -52,6 +80,9 @@ pub fn matchAllConfigCustom(chars: []const types.NxChar, config: *const RuleConf
         // Keep mixed ASCII terms such as GPT-5.5, C++, and onnxruntime-gpu together.
         while (end < chars.len and builtin_rules.isAsciiTermChar(chars[end])) : (end += 1) {
             saw_alnum = saw_alnum or isAlnum(chars[end]);
+            // A combining mark belongs to the letter before it: without this a Thai or
+            // Devanagari word shatters exactly where the marks are.
+            while (end < chars.len and lookup.isMark(chars[end].codepoint)) : (end += 1) {}
         }
 
         if (saw_alnum) {

@@ -1,81 +1,42 @@
+//! Compatibility shim for the codepoint scanner.
+//!
+//! The implementation now lives in `unicode.text` (strict UTF-8) and
+//! `unicode.lookup` (classification from the UCD tables). This module keeps the
+//! historical names for the trie and the tests that walk codepoints directly; new
+//! code should import the unicode modules.
+
 const std = @import("std");
+const text = @import("../unicode/text.zig");
+const lookup = @import("../unicode/lookup.zig");
 const types = @import("../types.zig");
 
-pub const ScanError = error{InvalidUtf8};
+pub const ScanError = text.DecodeError;
 
-// Scan UTF-8 bytes into codepoints while preserving both byte and char offsets.
-pub fn scan(text: []const u8, ctx: anytype, comptime emit: anytype) !void {
+pub const nextCodepoint = text.nextCodepoint;
+
+/// Behaviour class derived from the Unicode tables. `han` covers every
+/// ideographic/syllabic CJK-family script so existing rule matchers keep working;
+/// the authoritative script identity lives in `unicode.lookup.script`.
+pub const classify = lookup.behaviorClass;
+
+/// Scan UTF-8 bytes into codepoints while preserving both byte and char offsets.
+pub fn scan(input: []const u8, ctx: anytype, comptime emit: anytype) !void {
     var i: usize = 0;
     var char_index: u32 = 0;
-
-    while (i < text.len) {
+    while (i < input.len) {
         const start = i;
-        const cp, const width = try nextCodepoint(text, &i);
+        const decoded = try nextCodepoint(input, &i);
         try emit(ctx, types.NxChar{
-            .codepoint = cp,
+            .codepoint = decoded.codepoint,
             .start_byte = @intCast(start),
             .end_byte = @intCast(i),
             .char_index = char_index,
-            .char_class = classify(cp),
+            .char_class = classify(decoded.codepoint),
+            .script = @intFromEnum(lookup.script(decoded.codepoint)),
+            .category = @intFromEnum(lookup.category(decoded.codepoint)),
         });
         char_index += 1;
-        std.debug.assert(width == i - start);
     }
-}
-
-// Decode one UTF-8 codepoint and reject malformed, overlong, and surrogate encodings.
-pub fn nextCodepoint(text: []const u8, index: *usize) ScanError!struct { u32, usize } {
-    const b0 = text[index.*];
-
-    if (b0 < 0x80) {
-        index.* += 1;
-        return .{ b0, 1 };
-    }
-
-    const width: usize = if (b0 & 0xE0 == 0xC0) 2 else if (b0 & 0xF0 == 0xE0) 3 else if (b0 & 0xF8 == 0xF0) 4 else return ScanError.InvalidUtf8;
-    if (index.* + width > text.len) return ScanError.InvalidUtf8;
-
-    var cp: u32 = b0 & masks[width];
-    var j: usize = 1;
-    while (j < width) : (j += 1) {
-        const b = text[index.* + j];
-        if (b & 0xC0 != 0x80) return ScanError.InvalidUtf8;
-        cp = (cp << 6) | (b & 0x3F);
-    }
-
-    if (isOverlong(cp, width) or cp > 0x10FFFF or (cp >= 0xD800 and cp <= 0xDFFF)) {
-        return ScanError.InvalidUtf8;
-    }
-
-    index.* += width;
-    return .{ cp, width };
-}
-
-const masks = [_]u8{ 0, 0, 0x1F, 0x0F, 0x07 };
-
-fn isOverlong(cp: u32, width: usize) bool {
-    return switch (width) {
-        2 => cp < 0x80,
-        3 => cp < 0x800,
-        4 => cp < 0x10000,
-        else => false,
-    };
-}
-
-pub fn classify(cp: u32) types.NxCharClass {
-    // Keep the first-pass classifier small; domain-specific grouping belongs in rule matchers.
-    if ((cp >= 0x4E00 and cp <= 0x9FFF) or
-        (cp >= 0x3400 and cp <= 0x4DBF) or
-        (cp >= 0x20000 and cp <= 0x2EBEF))
-    {
-        return .han;
-    }
-    if ((cp >= 'A' and cp <= 'Z') or (cp >= 'a' and cp <= 'z')) return .latin;
-    if (cp >= '0' and cp <= '9') return .digit;
-    if (cp == ' ' or cp == '\t' or cp == '\n' or cp == '\r' or cp == 0x3000) return .space;
-    if ((cp >= 0x3000 and cp <= 0x303F) or (cp < 0x80 and std.ascii.isPunctuation(@intCast(cp)))) return .punct;
-    if (cp >= 0x1F300 and cp <= 0x1FAFF) return .emoji;
-    return .other;
 }
 
 test "scan preserves byte and char offsets" {

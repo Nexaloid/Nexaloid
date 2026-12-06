@@ -51,6 +51,8 @@ pub const Manifest = struct {
     version: []const u8,
     /// Required core version from `compat.core`, if declared.
     core_compat: ?[]const u8 = null,
+    /// Plugin ABI the bundled providers are built against, from `compat.plugin_abi`.
+    plugin_abi: ?u32 = null,
     /// Domain dictionary path relative to the release directory.
     dict_path: ?[]const u8 = null,
     plugins: []PluginSpec = &.{},
@@ -295,10 +297,21 @@ pub fn parseManifest(allocator: std.mem.Allocator, text: []const u8, platform: [
         valueString(value) orelse ""
     else
         "";
-    const core_compat = if (root.get("compat")) |compat| switch (compat) {
-        .object => |object| if (object.get("core")) |value| valueString(value) else null,
+    const compat_object = if (root.get("compat")) |compat| switch (compat) {
+        .object => |object| object,
         else => null,
     } else null;
+    const core_compat = if (compat_object) |object|
+        if (object.get("core")) |value| valueString(value) else null
+    else
+        null;
+    const plugin_abi: ?u32 = if (compat_object) |object|
+        if (object.get("plugin_abi")) |value| switch (value) {
+            .integer => |number| if (number >= 0 and number <= std.math.maxInt(u32)) @intCast(number) else null,
+            else => null,
+        } else null
+    else
+        null;
     const dict_path = if (root.get("dict")) |dict| switch (dict) {
         .object => |object| if (object.get("path")) |value| valueString(value) else null,
         else => null,
@@ -377,6 +390,7 @@ pub fn parseManifest(allocator: std.mem.Allocator, text: []const u8, platform: [
         .name = name,
         .version = version,
         .core_compat = core_compat,
+        .plugin_abi = plugin_abi,
         .dict_path = dict_path,
         .plugins = plugins.items,
         .declared_plugins = declared_plugins,
@@ -419,6 +433,26 @@ pub fn readFile(allocator: std.mem.Allocator, path: [*:0]const u8) ![]u8 {
     return data;
 }
 
+test "compat.plugin_abi is parsed so the loader can reject a bundle" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+
+    const with_abi =
+        \\{"schema":"nexaloid.domain.release.v2","name":"x","date":"2026.12.05",
+        \\ "compat":{"core":">=2.0,<3","plugin_abi":99}}
+    ;
+    const manifest = try parseManifest(arena.allocator(), with_abi, "linux-x64");
+    try std.testing.expectEqual(@as(?u32, 99), manifest.plugin_abi);
+
+    // A manifest that declares no ABI leaves the field null rather than guessing a default: the
+    // loader then checks the providers themselves, which is what it did before this field existed.
+    const without_abi =
+        \\{"schema":"nexaloid.domain.release.v2","name":"x","date":"2026.12.05",
+        \\ "compat":{"core":">=2.0,<3"}}
+    ;
+    const plain = try parseManifest(arena.allocator(), without_abi, "linux-x64");
+    try std.testing.expectEqual(@as(?u32, null), plain.plugin_abi);
+}
 test "a bare requirement means the whole major line from that version" {
     // Before 1.0 the compatibility line was major.minor; from 1.0 semver promises the major.
     try std.testing.expect(coreCompatible("1.0.0", "1.0.0"));

@@ -75,10 +75,21 @@ pub const TempTrie = struct {
         var i: usize = 0;
         // Dictionary keys are UTF-8 words, but trie transitions are Unicode codepoints.
         while (i < word.len) {
-            const cp, _ = try scanner.nextCodepoint(word, &i);
+            const cp = (try scanner.nextCodepoint(word, &i)).codepoint;
             node_index = try self.childOrCreate(node_index, cp);
         }
 
+        const node = &self.nodes.items[node_index];
+        node.word_id = word_id;
+        node.score = word_score;
+        node.pos_id = pos_id;
+    }
+
+    /// Insert an already-folded key. Runtime-added words go through the profile's
+    /// folding so they match the same way the compiled lexicon does.
+    pub fn insertCodepoints(self: *TempTrie, codepoints: []const u32, word_id: u32, word_score: f32, pos_id: u16) !void {
+        var node_index: u32 = 0;
+        for (codepoints) |cp| node_index = try self.childOrCreate(node_index, cp);
         const node = &self.nodes.items[node_index];
         node.word_id = word_id;
         node.score = word_score;

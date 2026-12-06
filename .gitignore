@@ -1,7 +1,8 @@
-.zig-cache/
+﻿.zig-cache/
 .codegraph/
 zig-out/
 bindings/node/build/
+bindings/node/.headers/
 bindings/node/data/
 bindings/node/prebuilds/
 bindings/python/build/
@@ -39,3 +40,8 @@ data/dict/generated/*
 bindings/rust/nexaloid-data/data/
 bindings/rust/nexaloid-data/target/
 build/nexaloid-data-crate/
+
+# Staged copies of the 14 MB dictionary; tools/stage_go_module.py writes them.
+bindings/go/nexaloid/data/
+# Windows import library produced by tools/build_node_addon.py.
+bindings/node/nexaloid_node.lib

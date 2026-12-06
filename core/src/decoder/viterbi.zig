@@ -1,57 +1,226 @@
+//! Lattice decoding.
+//!
+//! The decoder is a shortest-path search over the lattice with a pluggable
+//! transition cost. With the null transition it is the classic unigram Viterbi
+//! (one score per edge); with a bigram transition it is the MeCab-style model the
+//! Japanese/Korean profiles need. Nothing here knows about languages: it only
+//! knows edges and a cost function.
+
 const std = @import("std");
 const types = @import("../types.zig");
 const lattice_mod = @import("../lattice/lattice.zig");
 
-pub fn decode(allocator: std.mem.Allocator, lattice: *const lattice_mod.Lattice) !std.ArrayListUnmanaged(types.NxEdge) {
-    const n: usize = lattice.char_len;
-    // scores[i] is the best score for a complete path ending at char position i.
-    const scores = try allocator.alloc(f32, n + 1);
+/// Cost added when `right` follows `left`. Must be additive and deterministic.
+/// A null transition is the unigram model.
+pub const Transition = struct {
+    ctx: ?*anyopaque = null,
+    function: ?*const fn (?*anyopaque, *const types.NxEdge, *const types.NxEdge) f32 = null,
+
+    pub fn cost(self: Transition, left: *const types.NxEdge, right: *const types.NxEdge) f32 {
+        const function = self.function orelse return 0;
+        return function(self.ctx, left, right);
+    }
+};
+
+pub fn decode(allocator: std.mem.Allocator, lattice: *lattice_mod.Lattice) !std.ArrayListUnmanaged(types.NxEdge) {
+    return decodeWith(allocator, lattice, .{});
+}
+
+pub fn decodeWith(
+    allocator: std.mem.Allocator,
+    lattice: *lattice_mod.Lattice,
+    transition: Transition,
+) !std.ArrayListUnmanaged(types.NxEdge) {
+    // The caller may have added edges since the last index build; decoding is the
+    // last step, so making it self-sufficient removes an ordering trap.
+    try lattice.ensureIndex();
+    // Without a transition cost the model is unigram, and the classic one-pass
+    // dynamic program is both simpler and faster: no edge indexes are needed.
+    if (transition.function == null) return decodeUnigram(allocator, lattice);
+    return decodeBigram(allocator, lattice, transition);
+}
+
+fn decodeUnigram(allocator: std.mem.Allocator, lattice: *const lattice_mod.Lattice) !std.ArrayListUnmanaged(types.NxEdge) {
+    const char_len: usize = lattice.char_len;
+    const scores = try allocator.alloc(f32, char_len + 1);
     defer allocator.free(scores);
-    const prev = try allocator.alloc(?types.NxEdge, n + 1);
-    defer allocator.free(prev);
+    const previous = try allocator.alloc(?types.NxEdge, char_len + 1);
+    defer allocator.free(previous);
 
     @memset(scores, -std.math.inf(f32));
-    @memset(prev, null);
+    @memset(previous, null);
     scores[0] = 0;
 
     var pos: usize = 0;
-    while (pos < n) : (pos += 1) {
+    while (pos < char_len) : (pos += 1) {
         if (scores[pos] == -std.math.inf(f32)) continue;
         const Ctx = struct {
             scores: []f32,
-            prev: []?types.NxEdge,
-            base_score: f32,
+            previous: []?types.NxEdge,
+            base: f32,
         };
-        var ctx = Ctx{
-            .scores = scores,
-            .prev = prev,
-            .base_score = scores[pos],
-        };
+        var ctx = Ctx{ .scores = scores, .previous = previous, .base = scores[pos] };
         try lattice.edgesFrom(@intCast(pos), &ctx, struct {
             fn emit(state: *Ctx, edge: types.NxEdge) !void {
                 const end: usize = @intCast(edge.end_char);
-                const candidate = state.base_score + edge.score;
-                // Higher scores win; prev keeps the edge needed to reconstruct the best path.
+                const candidate = state.base + edge.score;
                 if (candidate > state.scores[end]) {
                     state.scores[end] = candidate;
-                    state.prev[end] = edge;
+                    state.previous[end] = edge;
                 }
             }
         }.emit);
     }
 
-    var path: std.ArrayListUnmanaged(types.NxEdge) = .empty;
-    errdefer path.deinit(allocator);
-
-    var cursor = n;
+    var reversed: std.ArrayListUnmanaged(types.NxEdge) = .empty;
+    errdefer reversed.deinit(allocator);
+    var cursor = char_len;
     while (cursor > 0) {
-        // Missing prev means the lattice has no complete path, which should only happen if fallback is broken.
-        const edge = prev[cursor] orelse return error.NoPath;
-        try path.append(allocator, edge);
+        const edge = previous[cursor] orelse return error.NoPath;
+        try reversed.append(allocator, edge);
         cursor = edge.start_char;
     }
-    std.mem.reverse(types.NxEdge, path.items);
-    return path;
+    std.mem.reverse(types.NxEdge, reversed.items);
+    return reversed;
+}
+
+fn decodeBigram(
+    allocator: std.mem.Allocator,
+    lattice: *const lattice_mod.Lattice,
+    transition: Transition,
+) !std.ArrayListUnmanaged(types.NxEdge) {
+    const char_len: usize = lattice.char_len;
+    const edge_count = lattice.edges.items.len;
+    if (edge_count == 0) return error.NoPath;
+
+    // Edges are bucketed by start and by end so the search visits each edge once
+    // and can look at every predecessor without rescanning the lattice.
+    const start_index = try buildIndex(allocator, lattice, char_len, .start);
+    defer start_index.deinit(allocator);
+    const end_index = try buildIndex(allocator, lattice, char_len, .end);
+    defer end_index.deinit(allocator);
+
+    const scores = try allocator.alloc(f32, edge_count);
+    defer allocator.free(scores);
+    const back = try allocator.alloc(u32, edge_count);
+    defer allocator.free(back);
+    const reachable = try allocator.alloc(bool, edge_count);
+    defer allocator.free(reachable);
+    @memset(scores, -std.math.inf(f32));
+    @memset(back, 0);
+    @memset(reachable, false);
+
+    var pos: usize = 0;
+    while (pos < char_len) : (pos += 1) {
+        const from = start_index.offsets[pos];
+        const to = start_index.offsets[pos + 1];
+        if (from == to) continue;
+        for (start_index.indices[from..to]) |edge_index| {
+            const edge = lattice.edges.items[edge_index];
+            if (pos == 0) {
+                scores[edge_index] = edge.score;
+                reachable[edge_index] = true;
+                continue;
+            }
+            // Best predecessor ending exactly at `pos`.
+            const pred_from = end_index.offsets[pos];
+            const pred_to = end_index.offsets[pos + 1];
+            var best = -std.math.inf(f32);
+            var best_pred: u32 = 0;
+            var found = false;
+            var p = pred_from;
+            while (p < pred_to) : (p += 1) {
+                const pred_index = end_index.indices[p];
+                if (!reachable[pred_index]) continue;
+                const candidate = scores[pred_index] +
+                    transition.cost(&lattice.edges.items[pred_index], &edge);
+                if (!found or candidate > best) {
+                    best = candidate;
+                    best_pred = pred_index;
+                    found = true;
+                }
+            }
+            if (!found) continue;
+            scores[edge_index] = best + edge.score;
+            back[edge_index] = best_pred;
+            reachable[edge_index] = true;
+        }
+    }
+
+    var best_end: ?u32 = null;
+    var best_score = -std.math.inf(f32);
+    const final_from = end_index.offsets[char_len];
+    const final_to = end_index.offsets[char_len + 1];
+    for (end_index.indices[final_from..final_to]) |edge_index| {
+        if (!reachable[edge_index]) continue;
+        if (best_end == null or scores[edge_index] > best_score) {
+            best_end = edge_index;
+            best_score = scores[edge_index];
+        }
+    }
+    const last = best_end orelse return error.NoPath;
+
+    var reversed: std.ArrayListUnmanaged(types.NxEdge) = .empty;
+    errdefer reversed.deinit(allocator);
+    var cursor: u32 = last;
+    while (true) {
+        const edge = lattice.edges.items[cursor];
+        try reversed.append(allocator, edge);
+        if (edge.start_char == 0) break;
+        cursor = back[cursor];
+    }
+    std.mem.reverse(types.NxEdge, reversed.items);
+    return reversed;
+}
+
+const Axis = enum { start, end };
+
+const Index = struct {
+    /// `offsets[i]` is where the indices of position i begin; length `char_len + 2`.
+    offsets: []usize,
+    indices: []u32,
+
+    fn deinit(self: Index, allocator: std.mem.Allocator) void {
+        allocator.free(self.indices);
+        allocator.free(self.offsets);
+    }
+};
+
+fn buildIndex(
+    allocator: std.mem.Allocator,
+    lattice: *const lattice_mod.Lattice,
+    char_len: usize,
+    axis: Axis,
+) !Index {
+    const offsets = try allocator.alloc(usize, char_len + 2);
+    errdefer allocator.free(offsets);
+    @memset(offsets, 0);
+
+    for (lattice.edges.items) |edge| {
+        const position: usize = switch (axis) {
+            .start => edge.start_char,
+            .end => edge.end_char,
+        };
+        offsets[position + 1] += 1;
+    }
+    var i: usize = 0;
+    while (i <= char_len) : (i += 1) offsets[i + 1] += offsets[i];
+
+    const indices = try allocator.alloc(u32, lattice.edges.items.len);
+    errdefer allocator.free(indices);
+    var cursor = try allocator.alloc(usize, char_len + 1);
+    defer allocator.free(cursor);
+    @memcpy(cursor, offsets[0 .. char_len + 1]);
+
+    for (lattice.edges.items, 0..) |edge, edge_index| {
+        const position: usize = switch (axis) {
+            .start => edge.start_char,
+            .end => edge.end_char,
+        };
+        indices[cursor[position]] = @intCast(edge_index);
+        cursor[position] += 1;
+    }
+    return .{ .offsets = offsets, .indices = indices };
 }
 
 test "viterbi chooses best complete path" {
@@ -98,4 +267,70 @@ test "viterbi uses unknown fallback from built lattice" {
     try std.testing.expectEqual(@as(usize, 2), path.items.len);
     try std.testing.expectEqual(@as(u32, 1), path.items[0].word_id);
     try std.testing.expectEqual(types.NxSource.unknown, path.items[1].source);
+}
+
+test "bigram transition can override a better unigram path" {
+    // Two segmentations of the same two positions. Unigram prefers the single
+    // wide edge; a bigram that hates the boundary between the two narrow edges
+    // pushes the decoder the other way, and vice versa.
+    const build = struct {
+        fn go(allocator: std.mem.Allocator, penalty: f32) !lattice_mod.Lattice {
+            var lattice = lattice_mod.Lattice.init(allocator, 2);
+            // Single edge 0..2.
+            try lattice.addEdge(.{
+                .start_char = 0,
+                .end_char = 2,
+                .start_byte = 0,
+                .end_byte = 6,
+                .word_id = 10,
+                .score = -1.0,
+                .pos_id = 1,
+                .source = .base_dict,
+            });
+            // Two edges 0..1 + 1..2, together better than -1.0 only when the
+            // transition is not penalised.
+            try lattice.addEdge(.{
+                .start_char = 0,
+                .end_char = 1,
+                .start_byte = 0,
+                .end_byte = 3,
+                .word_id = 20,
+                .score = -0.4,
+                .pos_id = 2,
+                .source = .base_dict,
+            });
+            try lattice.addEdge(.{
+                .start_char = 1,
+                .end_char = 2,
+                .start_byte = 3,
+                .end_byte = 6,
+                .word_id = 21,
+                .score = -0.4 - penalty,
+                .pos_id = 3,
+                .source = .base_dict,
+            });
+            return lattice;
+        }
+    }.go;
+
+    const penalise = struct {
+        fn cost(_: ?*anyopaque, left: *const types.NxEdge, _: *const types.NxEdge) f32 {
+            return if (left.word_id == 20) -0.5 else 0.0;
+        }
+    }.cost;
+
+    const allocator = std.testing.allocator;
+
+    var plain = try build(allocator, 0.0);
+    defer plain.deinit();
+    var plain_path = try decode(allocator, &plain);
+    defer plain_path.deinit(allocator);
+    try std.testing.expectEqual(@as(usize, 2), plain_path.items.len);
+
+    var penalised = try build(allocator, 0.0);
+    defer penalised.deinit();
+    var penalised_path = try decodeWith(allocator, &penalised, .{ .function = penalise });
+    defer penalised_path.deinit(allocator);
+    try std.testing.expectEqual(@as(usize, 1), penalised_path.items.len);
+    try std.testing.expectEqual(@as(u32, 10), penalised_path.items[0].word_id);
 }

@@ -6,12 +6,14 @@ const c = if (builtin.os.tag == .windows) @cImport({
 const lattice_mod = @import("../lattice/lattice.zig");
 const types = @import("../types.zig");
 
-const min_abi_version = 1;
-const max_abi_version = 3;
+pub const min_abi_version = 4;
+pub const max_abi_version = 4;
 const candidate_provider_kind = 1;
 const edge_scorer_kind = 3;
 const token_filter_kind = 4;
 const token_expander_kind = 5;
+/// POS tagger: runs last, writes `pos_id` on the final token stream.
+const pos_tagger_kind = 6;
 const max_plugin_candidates_base = 1024;
 const max_plugin_candidates_per_char = 64;
 
@@ -31,6 +33,8 @@ const NxPluginChar = extern struct {
     char_index: u32,
     char_class: u16,
     flags: u16,
+    script: u16,
+    category: u16,
 };
 
 const NxPluginInput = extern struct {
@@ -43,7 +47,7 @@ const NxPluginInput = extern struct {
 comptime {
     std.debug.assert(@sizeOf(NxPluginChar) == @sizeOf(types.NxChar));
     std.debug.assert(@alignOf(NxPluginChar) == @alignOf(types.NxChar));
-    for (.{ "codepoint", "start_byte", "end_byte", "char_index", "char_class", "flags" }) |field| {
+    for (.{ "codepoint", "start_byte", "end_byte", "char_index", "char_class", "flags", "script", "category" }) |field| {
         std.debug.assert(@offsetOf(NxPluginChar, field) == @offsetOf(types.NxChar, field));
     }
 }
@@ -73,6 +77,23 @@ const NxPluginEdge = extern struct {
     flags: u16,
 };
 
+/// POS tagging view. Separate from `NxPluginEdge` because a tagger needs to
+/// *write* a pos id while the edge-scoring and filtering views are read-only or
+/// have no pos field.
+const NxPluginTaggedToken = extern struct {
+    start_char: u32,
+    end_char: u32,
+    pos_id: u16,
+    flags: u16,
+};
+
+const NxPluginTagTokensFn = *const fn (
+    ?*NxPlugin,
+    *const NxPluginInput,
+    [*]NxPluginTaggedToken,
+    usize,
+) callconv(.c) c_int;
+
 const NxPluginScoreEdgesFn = *const fn (?*NxPlugin, *const NxPluginInput, [*]NxPluginEdge, usize) callconv(.c) c_int;
 const NxPluginFilterTokensFn = *const fn (?*NxPlugin, *const NxPluginInput, [*]const NxPluginEdge, usize, [*]u8) callconv(.c) c_int;
 const NxPluginExpansionCallback = *const fn (usize, *const NxPluginEdge, ?*anyopaque) callconv(.c) void;
@@ -87,6 +108,7 @@ pub const LoadedPlugin = struct {
     score_edges_fn: ?NxPluginScoreEdgesFn = null,
     filter_tokens_fn: ?NxPluginFilterTokensFn = null,
     expand_tokens_fn: ?NxPluginExpandTokensFn = null,
+    tag_tokens_fn: ?NxPluginTagTokensFn = null,
     /// Metadata reported by the plugin. The strings are owned by the plugin and stay
     /// valid until it is freed.
     info: NxPluginInfo = .{ .abi_version = 0, .name = null, .version = null, .kind = 0 },
@@ -189,6 +211,30 @@ pub const LoadedPlugin = struct {
                 index += 1;
             }
         }
+    }
+
+    /// POS tagging runs last, on the final token stream, so a tagger sees exactly
+    /// what the caller will receive.
+    pub fn tagTokens(
+        self: *LoadedPlugin,
+        text: []const u8,
+        chars: []const types.NxChar,
+        tokens: *std.ArrayListUnmanaged(types.NxEdge),
+    ) !void {
+        const tag = self.tag_tokens_fn orelse return;
+        const input = pluginInput(text, chars);
+        const views = try std.heap.c_allocator.alloc(NxPluginTaggedToken, tokens.items.len);
+        defer std.heap.c_allocator.free(views);
+        for (tokens.items, 0..) |token, index| {
+            views[index] = .{
+                .start_char = token.start_char,
+                .end_char = token.end_char,
+                .pos_id = token.pos_id,
+                .flags = token.flags,
+            };
+        }
+        if (tag(self.instance, &input, views.ptr, views.len) != 0) return error.PluginTagFailed;
+        for (views, 0..) |view, index| tokens.items[index].pos_id = view.pos_id;
     }
 
     pub fn expandTokens(
@@ -329,6 +375,9 @@ pub fn load(allocator: std.mem.Allocator, path: [*:0]const u8, config_json: ?[*:
         },
         token_expander_kind => {
             plugin.expand_tokens_fn = lib.lookup(NxPluginExpandTokensFn, "nx_plugin_expand_tokens") orelse return error.PluginSymbolMissing;
+        },
+        pos_tagger_kind => {
+            plugin.tag_tokens_fn = lib.lookup(NxPluginTagTokensFn, "nx_plugin_tag_tokens") orelse return error.PluginSymbolMissing;
         },
         else => return error.PluginKindMismatch,
     }

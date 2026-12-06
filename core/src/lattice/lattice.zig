@@ -10,7 +10,14 @@ pub const Lattice = struct {
     allocator: std.mem.Allocator,
     char_len: u32,
     edges: std.ArrayListUnmanaged(types.NxEdge) = .empty,
-    buckets: []std.ArrayListUnmanaged(types.NxEdge) = &.{},
+    /// Compressed index over `edges`, sorted by start position: `bucket_offsets[i]`
+    /// is the first slot of position `i`, `bucket_offsets[i + 1]` its end. This
+    /// replaced one `ArrayList` per cluster, which meant an allocation per position
+    /// on every tokenize call.
+    bucket_offsets: []u32 = &.{},
+    bucket_edges: []types.NxEdge = &.{},
+    /// Set when edges were appended after the last `rebuildBuckets`.
+    dirty: bool = true,
 
     pub fn init(allocator: std.mem.Allocator, char_len: u32) Lattice {
         return .{
@@ -21,14 +28,13 @@ pub const Lattice = struct {
 
     pub fn deinit(self: *Lattice) void {
         self.edges.deinit(self.allocator);
-        for (self.buckets) |*bucket| bucket.deinit(self.allocator);
-        self.allocator.free(self.buckets);
+        if (self.bucket_offsets.len != 0) self.allocator.free(self.bucket_offsets);
+        if (self.bucket_edges.len != 0) self.allocator.free(self.bucket_edges);
     }
 
     pub fn addEdge(self: *Lattice, edge: types.NxEdge) !void {
         std.debug.assert(edge.start_char < edge.end_char);
         std.debug.assert(edge.end_char <= self.char_len);
-        try self.ensureBuckets();
         if (edge.source == .plugin) {
             // A plugin may only take over a same-span dictionary word when it
             // scores higher: entity annotation needs this, while segmentation
@@ -43,13 +49,38 @@ pub const Lattice = struct {
             if (self.pluginOverlapsUserWord(edge)) return;
         }
         try self.edges.append(self.allocator, edge);
-        try self.buckets[edge.start_char].append(self.allocator, edge);
+        self.dirty = true;
+    }
+
+    /// Rebuild the index if edges were added since the last build.
+    pub fn ensureIndex(self: *Lattice) !void {
+        if (self.dirty) try self.rebuildBuckets();
+    }
+
+    fn rangeOf(self: *const Lattice, start_char: u32) ?struct { start: usize, end: usize } {
+        if (self.bucket_offsets.len == 0) return null;
+        const index: usize = start_char;
+        if (index + 1 >= self.bucket_offsets.len) return null;
+        return .{
+            .start = self.bucket_offsets[index],
+            .end = self.bucket_offsets[index + 1],
+        };
     }
 
     fn dictionarySameSpanScore(self: *const Lattice, start_char: u32, end_char: u32) ?f32 {
-        if (start_char >= self.buckets.len) return null;
         var best: ?f32 = null;
-        for (self.buckets[start_char].items) |edge| {
+        if (self.dirty or self.bucket_offsets.len == 0) {
+            // The index is stale, so scan the flat list: a plugin must never win
+            // over a dictionary word just because the caller built the index late.
+            for (self.edges.items) |edge| {
+                if (edge.start_char != start_char or edge.end_char != end_char) continue;
+                if (edge.source != .base_dict and edge.source != .domain_dict) continue;
+                if (best == null or edge.score > best.?) best = edge.score;
+            }
+            return best;
+        }
+        const range = self.rangeOf(start_char) orelse return null;
+        for (self.bucket_edges[range.start..range.end]) |edge| {
             if (edge.end_char != end_char) continue;
             // User-dict spans keep the documented "same span is allowed" rule so a
             // plugin can still annotate an explicit domain word; base/domain words
@@ -89,26 +120,42 @@ pub const Lattice = struct {
     }
 
     pub fn edgesFrom(self: *const Lattice, start_char: u32, ctx: anytype, comptime emit: anytype) !void {
-        if (start_char >= self.buckets.len) return;
-        for (self.buckets[start_char].items) |edge| try emit(ctx, edge);
+        const range = self.rangeOf(start_char) orelse return;
+        for (self.bucket_edges[range.start..range.end]) |edge| try emit(ctx, edge);
     }
 
-    /// Refresh per-start buckets after plugin edge scoring.
+    /// Build the compressed index over `edges`. Must run after bulk insertion and
+    /// before any iteration (`edgesFrom`, plugin same-span checks) or decoding.
     pub fn rebuildBuckets(self: *Lattice) !void {
-        try self.ensureBuckets();
-        for (self.buckets) |*bucket| {
-            bucket.deinit(self.allocator);
-            bucket.* = .empty;
+        const positions: usize = self.char_len;
+        const offsets_len = positions + 1;
+        if (self.bucket_offsets.len != offsets_len) {
+            if (self.bucket_offsets.len != 0) self.allocator.free(self.bucket_offsets);
+            self.bucket_offsets = try self.allocator.alloc(u32, offsets_len);
         }
-        for (self.edges.items) |edge| {
-            try self.buckets[edge.start_char].append(self.allocator, edge);
+        @memset(self.bucket_offsets, 0);
+        for (self.edges.items) |edge| self.bucket_offsets[edge.start_char + 1] += 1;
+        var index: usize = 1;
+        while (index < offsets_len) : (index += 1) {
+            self.bucket_offsets[index] += self.bucket_offsets[index - 1];
         }
-    }
 
-    fn ensureBuckets(self: *Lattice) !void {
-        if (self.buckets.len != 0) return;
-        self.buckets = try self.allocator.alloc(std.ArrayListUnmanaged(types.NxEdge), self.char_len);
-        for (self.buckets) |*bucket| bucket.* = .empty;
+        if (self.bucket_edges.len != self.edges.items.len) {
+            if (self.bucket_edges.len != 0) self.allocator.free(self.bucket_edges);
+            self.bucket_edges = try self.allocator.alloc(types.NxEdge, self.edges.items.len);
+        }
+        self.dirty = false;
+        if (self.edges.items.len == 0) return;
+
+        // One cursor per position, seeded from the offsets and walked forward.
+        const cursor = try self.allocator.alloc(u32, positions);
+        defer self.allocator.free(cursor);
+        @memcpy(cursor, self.bucket_offsets[0..positions]);
+        for (self.edges.items) |edge| {
+            const slot = cursor[edge.start_char];
+            self.bucket_edges[slot] = edge;
+            cursor[edge.start_char] = slot + 1;
+        }
     }
 };
 
@@ -138,47 +185,90 @@ pub fn buildCandidates(
 ) !Lattice {
     var lattice = Lattice.init(allocator, @intCast(chars.len));
     errdefer lattice.deinit();
+    try buildCandidatesInto(allocator, chars, trie, user_trie, domain_trie, rule_config, custom_rules, &lattice, struct {
+        fn emit(out: *Lattice, edge: types.NxEdge) !void {
+            try out.addEdge(edge);
+        }
+    }.emit);
+    try lattice.rebuildBuckets();
+    return lattice;
+}
+
+/// Stream codepoint-space candidates into any sink.
+///
+/// This is what lets the pipeline avoid an intermediate lattice: the sink can map
+/// codepoint spans onto grapheme clusters and reject what the units forbid while
+/// the candidates are produced, instead of building a throwaway graph first.
+pub fn buildCandidatesInto(
+    allocator: std.mem.Allocator,
+    chars: []const types.NxChar,
+    trie: *const trie_mod.TempTrie,
+    user_trie: *const trie_mod.TempTrie,
+    domain_trie: *const trie_mod.TempTrie,
+    rule_config: *const rule_matcher.RuleConfig,
+    custom_rules: ?*const rule_matcher.CustomRules,
+    ctx: anytype,
+    comptime emit: anytype,
+) !void {
+    try matchLexiconInto(allocator, chars, trie, user_trie, domain_trie, ctx, emit);
+    try matchRulesInto(allocator, chars, rule_config, custom_rules, .{ .allowed = &.{} }, ctx, emit);
+}
+
+/// Dictionary candidates only.
+///
+/// The lexicon is matched against the *folded* stream, so `CAFÉ`, `café`, and
+/// `cafe\u{0301}` share one key. Rules deliberately do not: a case-number rule has
+/// to see the original `（` before NFKC turns it into `(`.
+pub fn matchLexiconInto(
+    allocator: std.mem.Allocator,
+    chars: []const types.NxChar,
+    trie: *const trie_mod.TempTrie,
+    user_trie: *const trie_mod.TempTrie,
+    domain_trie: *const trie_mod.TempTrie,
+    ctx: anytype,
+    comptime emit: anytype,
+) !void {
     var tombstones: std.ArrayListUnmanaged(Span) = .empty;
     defer tombstones.deinit(allocator);
 
-    // Core owns the graph: dictionary, rule, plugin, and unknown edges all become the same NxEdge shape.
+    // Core owns the graph: dictionary, rule, plugin, and unknown edges all become
+    // the same NxEdge shape.
     const UserCtx = struct {
         allocator: std.mem.Allocator,
-        lattice: *Lattice,
+        sink: @TypeOf(ctx),
         tombstones: *std.ArrayListUnmanaged(Span),
     };
     var user_ctx = UserCtx{
         .allocator = allocator,
-        .lattice = &lattice,
+        .sink = ctx,
         .tombstones = &tombstones,
     };
     try matcher.matchAllSource(chars, user_trie, .user_dict, &user_ctx, struct {
-        fn emit(ctx: *UserCtx, edge: types.NxEdge) !void {
+        fn userEmit(state: *UserCtx, edge: types.NxEdge) !void {
             if (isTombstone(edge)) {
-                try ctx.tombstones.append(ctx.allocator, .{ .start = edge.start_char, .end = edge.end_char });
+                try state.tombstones.append(state.allocator, .{ .start = edge.start_char, .end = edge.end_char });
                 return;
             }
-            try ctx.lattice.addEdge(edge);
+            try emit(state.sink, edge);
         }
-    }.emit);
+    }.userEmit);
 
-    try matcher.matchAllSource(chars, domain_trie, .domain_dict, &lattice, struct {
-        fn emit(out: *Lattice, edge: types.NxEdge) !void {
-            try out.addEdge(edge);
-        }
-    }.emit);
+    try matcher.matchAllSource(chars, domain_trie, .domain_dict, ctx, emit);
+    try matcher.matchAll(chars, trie, ctx, emit);
+}
 
-    try matcher.matchAll(chars, trie, &lattice, struct {
-        fn emit(out: *Lattice, edge: types.NxEdge) !void {
-            try out.addEdge(edge);
-        }
-    }.emit);
-    try rule_matcher.matchAllConfigCustom(chars, rule_config, custom_rules, &lattice, struct {
-        fn emit(out: *Lattice, edge: types.NxEdge) !void {
-            try out.addEdge(edge);
-        }
-    }.emit);
-    return lattice;
+/// Structural rule candidates only, matched against the original stream.
+pub fn matchRulesInto(
+    allocator: std.mem.Allocator,
+    chars: []const types.NxChar,
+    rule_config: *const rule_matcher.RuleConfig,
+    custom_rules: ?*const rule_matcher.CustomRules,
+    letter_runs: rule_matcher.LetterRuns,
+    ctx: anytype,
+    comptime emit: anytype,
+) !void {
+    _ = allocator;
+    try rule_matcher.matchAllConfigCustom(chars, rule_config, custom_rules, letter_runs, ctx, emit);
 }
 
 const Span = struct {
@@ -279,6 +369,7 @@ test "lattice stores and filters edges by start char" {
         .pos_id = 0,
         .source = .base_dict,
     });
+    try lattice.rebuildBuckets();
 
     const Ctx = struct {
         count: usize = 0,

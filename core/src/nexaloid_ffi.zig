@@ -7,12 +7,22 @@ const c = if (builtin.os.tag == .windows) @cImport({
 }) else @cImport({
     @cInclude("stdio.h");
     @cInclude("string.h");
+    @cInclude("fcntl.h");
+    @cInclude("unistd.h");
+    @cInclude("sys/mman.h");
+    @cInclude("sys/stat.h");
 });
 const tokenizer_mod = @import("tokenizer.zig");
 const rule_matcher = @import("matcher/rule_matcher.zig");
 const bundle_mod = @import("plugin/bundle.zig");
+const engine_lock = @import("engine/rwlock.zig");
+const diag = @import("engine/diag.zig");
 const plugin_mod = @import("plugin/loader.zig");
 const scanner = @import("scanner/utf8.zig");
+const unicode = @import("unicode/unicode.zig");
+const lang = @import("lang/profile.zig");
+const bigram_mod = @import("decoder/bigram.zig");
+const pack_mod = @import("lang/pack.zig");
 const types = @import("types.zig");
 const pos_tags = @import("pos_tags.zig");
 const trie_mod = @import("lexicon/trie.zig");
@@ -20,7 +30,10 @@ const trie_mod = @import("lexicon/trie.zig");
 const allocator = std.heap.c_allocator;
 const dict_magic_v4 = "NXDICT1\x00";
 const dict_magic_v5 = "NXDICT2\x00";
-const runtime_version = "1.0.7";
+/// v3 adds the fold the keys were written with, so a mismatched profile can be
+/// rejected instead of silently failing to match.
+const dict_magic_v6 = "NXDICT3\x00";
+const runtime_version = "2.4.0";
 
 const NxStatus = enum(c_int) {
     ok = 0,
@@ -42,11 +55,9 @@ const NxMode = enum(c_int) {
 const NxConfig = extern struct {
     dict_path: ?[*:0]const u8,
     user_dict_path: ?[*:0]const u8,
-    enable_hmm: u32,
-    enable_normalization: u32,
     enable_plugins: u32,
     preserve_whitespace: u32,
-    reserved: [5]u32,
+    reserved: [7]u32,
     domain_dict_path: ?[*:0]const u8,
 };
 
@@ -59,6 +70,9 @@ const NxToken = extern struct {
     pos_id: u16,
     source: u16,
     flags: u16,
+    /// Writing system of the token's first cluster; `nx_script_name` resolves it.
+    /// Occupies the struct's padding, so the ABI size and every other offset stay put.
+    script: u16,
     score: f32,
 };
 
@@ -89,8 +103,19 @@ pub const NxEngine = struct {
     tokenizer: tokenizer_mod.Tokenizer,
     dict_mapping: ?MappedFile = null,
     plugins: std.ArrayListUnmanaged(plugin_mod.LoadedPlugin) = .empty,
+    /// Readers-writer lock: tokenizing takes it shared, loading takes it exclusive, so a
+    /// host may tokenize while another thread installs a dictionary instead of racing on
+    /// reallocated structures.
+    lock: engine_lock.RwLock = .{},
+    /// When false, loaded plugins are kept but never applied: the output is exactly
+    /// what the core alone produces, which is what a reproducibility-sensitive caller
+    /// wants. Set from `NxConfig.enable_plugins`.
+    plugins_enabled: bool = true,
     // Runtime-added words get stable non-zero ids inside this engine instance.
     next_word_id: u32 = 1,
+    /// Set when the engine's primary profile was parsed from JSON; freed with the
+    /// engine, after the tokenizer that points into it.
+    owned_profile: ?*lang.Owned = null,
 };
 
 /// One token per slot; the tokenizer emits them into a flat array for batch callers.
@@ -129,7 +154,7 @@ export fn nx_runtime_version() callconv(.c) [*:0]const u8 {
 /// on "same major.minor" while Rust compared full strings). This is now the only definition,
 /// so a package or bundle cannot disagree with the runtime about what "compatible" means.
 ///
-/// `required` accepts `>=1.0,<2` or a bare minimum such as `1.0.0`; see
+/// `required` accepts `>=2.0,<3` or a bare minimum such as `2.0.0`; see
 /// `plugin/bundle.zig` for the exact grammar. Unparseable input returns 1 (compatible) so a
 /// malformed metadata string cannot brick an otherwise working install.
 export fn nx_core_satisfies(required: ?[*:0]const u8) callconv(.c) c_int {
@@ -141,7 +166,28 @@ export fn nx_pos_tag_name(pos_id: u16) callconv(.c) ?[*:0]const u8 {
     return pos_tags.nameOf(pos_id);
 }
 
+/// UCD Script name for an `NxPluginChar.script` value ("Han", "Latin", ...).
+/// Static string; never freed.
+export fn nx_script_name(script: u16) callconv(.c) ?[*:0]const u8 {
+    return unicode.lookup.scriptName(script);
+}
+
+/// Stable POS id for a dictionary tag, or 0 when the tag is unknown. Both the PKU
+/// namespace (`n`, `nr`, ...) and Universal Dependencies (`NOUN`, `VERB`, ...)
+/// resolve, because they share one id space.
+export fn nx_pos_tag_id(tag: ?[*:0]const u8) callconv(.c) u16 {
+    const text = tag orelse return 0;
+    return pos_tags.idOf(std.mem.span(text));
+}
+
+/// UCD General_Category name for an `NxPluginChar.category` value ("Ll", "Nd", ...).
+/// Static string; never freed.
+export fn nx_category_name(category: u16) callconv(.c) ?[*:0]const u8 {
+    return unicode.lookup.categoryName(category);
+}
+
 export fn nx_engine_new(config: ?*const NxConfig, out_engine: ?*?*NxEngine) callconv(.c) NxStatus {
+    diag.clear();
     const out = out_engine orelse return .invalid_config;
     out.* = null;
     out.* = createEngine(allocator, config) catch |err| return statusFromError(err);
@@ -152,9 +198,567 @@ export fn nx_engine_free(engine: ?*NxEngine) callconv(.c) void {
     if (engine) |ptr| destroyEngine(ptr);
 }
 
+/// Create an engine bound to a language profile (BCP 47 tag).
+///
+/// The profile decides folding, unit locking, and search expansion; the shipped
+/// lexicon for that language is expected to have been built with the same fold.
+/// An unknown tag is rejected rather than silently falling back, because a wrong
+/// profile silently produces wrong segmentation instead of an error.
+export fn nx_engine_new_with_profile(
+    config: ?*const NxConfig,
+    profile_tag: ?[*:0]const u8,
+    out_engine: ?*?*NxEngine,
+) callconv(.c) NxStatus {
+    const out = out_engine orelse return .invalid_config;
+    out.* = null;
+    const tag_ptr = profile_tag orelse {
+        diag.set("a profile tag is required; use nx_engine_new for the default zh-Hans engine", .{});
+        return .invalid_config;
+    };
+    const tag = std.mem.span(tag_ptr);
+    if (tag.len == 0) {
+        diag.set("a profile tag is required; use nx_engine_new for the default zh-Hans engine", .{});
+        return .invalid_config;
+    }
+    const profile = lang.find(tag) orelse {
+        diag.set("unknown profile tag {s}; nx_profile_tag_at lists what this build has", .{tag});
+        return .invalid_config;
+    };
+    out.* = createEngineWithProfile(allocator, config, profile) catch |err| {
+        // Only speak when nobody else did: the dictionary loader sets a precise fold mismatch that
+        // names both folds, and overwriting it with "the dictionary was folded differently" is a
+        // worse message than the one it replaced.
+        if (diag.get()[0] == 0) {
+            diag.set("profile {s}: {s}", .{ tag, switch (err) {
+                error.Io => "a file could not be read",
+                error.OutOfMemory => "out of memory",
+                else => "rejected",
+            }});
+        }
+        return statusFromError(err);
+    };
+    return .ok;
+}
+
+/// Create an engine whose primary language is defined by a JSON profile.
+///
+/// `nx_engine_new_with_profile` can only select compiled profiles; this is how a
+/// language that exists only as data becomes an engine's primary language (its
+/// segmentation policy, folding, unknown-word strategy, and search expansion).
+/// The JSON has the same shape `nx_load_profile` accepts.
+export fn nx_engine_new_from_profile(
+    config: ?*const NxConfig,
+    json: ?[*]const u8,
+    json_len: usize,
+    out_engine: ?*?*NxEngine,
+) callconv(.c) NxStatus {
+    const out = out_engine orelse return .invalid_config;
+    out.* = null;
+    if (json_len == 0) {
+        diag.set("profile JSON: empty", .{});
+        return .invalid_config;
+    }
+    const bytes = (json orelse return .invalid_config)[0..json_len];
+    const owned = lang.parse(allocator, bytes) catch |err| {
+        diag.set("profile JSON: {s}", .{switch (err) {
+            error.MalformedJson => "not valid JSON",
+            error.SchemaMismatch => "valid JSON, but not a profile object",
+            error.MissingField => "\"tag\" and a non-empty \"scripts\" list are required",
+            error.UnknownValue => "a \"scripts\" entry or a mode name is not known to this runtime",
+            error.InvalidProfile => "internally inconsistent",
+            error.OutOfMemory => "out of memory",
+        }});
+        return statusFromError(err);
+    };
+    const engine = createEngineWithProfile(allocator, config, &owned.profile) catch |err| {
+        owned.deinit(allocator);
+        diag.set("profile {s} cannot be used as this engine's primary language", .{owned.profile.tag});
+        return statusFromError(err);
+    };
+    engine.owned_profile = owned;
+    out.* = engine;
+    return .ok;
+}
+
+export fn nx_profile_count() callconv(.c) u32 {
+    return @intCast(lang.builtin.len);
+}
+
+/// BCP 47 tag of the profile at `index`, or null when out of range.
+export fn nx_profile_tag_at(index: u32) callconv(.c) ?[*:0]const u8 {
+    if (index >= lang.builtin.len) return null;
+    return lang.builtin[index].tag.ptr;
+}
+
+/// BCP 47 tag the engine was created with.
+export fn nx_engine_profile_tag(engine: ?*NxEngine) callconv(.c) ?[*:0]const u8 {
+    const ptr = engine orelse return null;
+    return ptr.tokenizer.profile.tag.ptr;
+}
+
+/// Add a script-scoped lexicon claiming the scripts of `profile_tag`.
+///
+/// Index 0 is the primary lexicon, which applies to every script; the first added
+/// lexicon is index 1. A lexicon only produces candidates inside runs of the
+/// scripts it claims, so one engine can hold a Chinese and an English lexicon at
+/// the same time without either polluting the other.
+export fn nx_engine_add_lexicon(
+    engine: ?*NxEngine,
+    profile_tag: ?[*:0]const u8,
+    out_index: ?*u32,
+) callconv(.c) NxStatus {
+    const ptr = engine orelse return .invalid_config;
+    ptr.lock.lock();
+    defer ptr.lock.unlock();
+    const tag_ptr = profile_tag orelse {
+        diag.set("a profile tag is required to scope a lexicon", .{});
+        return .invalid_config;
+    };
+    const tag = std.mem.span(tag_ptr);
+    const profile = lang.find(tag) orelse {
+        diag.set("unknown profile tag {s}; nx_profile_tag_at lists what this build has", .{tag});
+        return .invalid_config;
+    };
+    const index = ptr.tokenizer.addLexicon(profile) catch |err| {
+        diag.set("cannot add a lexicon for {s}: {s}", .{ tag, switch (err) {
+            error.OutOfMemory => "out of memory",
+            else => "rejected",
+        }});
+        return statusFromError(err);
+    };
+    if (out_index) |out| out.* = @intCast(index);
+    return .ok;
+}
+
+/// Load a dictionary into lexicon `index`. `kind` is 0 for base, 1 for user, and 2
+/// for domain, matching `NxConfig`'s three dictionary slots.
+export fn nx_load_lexicon_dict(
+    engine: ?*NxEngine,
+    index: u32,
+    path: ?[*:0]const u8,
+    kind: u32,
+) callconv(.c) NxStatus {
+    const ptr = engine orelse return .invalid_config;
+    diag.clear();
+    ptr.lock.lock();
+    defer ptr.lock.unlock();
+    const dict_path = path orelse {
+        diag.set("a dictionary path is required", .{});
+        return .invalid_config;
+    };
+    const dict_kind: DictTarget.Kind = switch (kind) {
+        0 => .base,
+        1 => .user,
+        2 => .domain,
+        else => {
+            diag.set("unknown dictionary kind {d}; 0 is base, 1 user, 2 domain", .{kind});
+            return .invalid_config;
+        },
+    };
+    const count = ptr.tokenizer.lexiconCount();
+    if (index >= count) {
+        diag.set(
+            "lexicon {d} does not exist; this engine has {d} (nx_engine_add_lexicon adds one)",
+            .{ index, count },
+        );
+        return .invalid_config;
+    }
+    loadDictFile(ptr, dict_path, .{ .lexicon = index, .kind = dict_kind }) catch |err| {
+        // A dictionary that will not load usually means the path or the fold; `loadDictFile` sets its
+        // own reason for the fold case, so only the path-level failures are added here.
+        if (err == error.Io) diag.set("dictionary {s}: a file could not be read", .{std.mem.span(dict_path)});
+        return statusFromError(err);
+    };
+    return .ok;
+}
+
+/// Load a language pack directory: `pack.json` plus the lexicon and optional
+/// connection matrix it names.
+///
+/// The pack must declare a tag this build ships a profile for; its dictionary must
+/// have been folded with that profile's fold (NXDICT3 declares it, and the loader
+/// rejects a mismatch). Everything a pack installs is script-scoped, so a Chinese
+/// engine can load an English pack without losing Chinese segmentation.
+export fn nx_load_language_pack(
+    engine: ?*NxEngine,
+    pack_dir: ?[*:0]const u8,
+    options_json: ?[*:0]const u8,
+) callconv(.c) NxStatus {
+    const ptr = engine orelse return .invalid_config;
+    diag.clear();
+    ptr.lock.lock();
+    defer ptr.lock.unlock();
+    const dir = pack_dir orelse return .invalid_config;
+    const path = std.mem.span(dir);
+    loadLanguagePack(ptr, path, options_json) catch |err| {
+        diag.set("language pack {s}: {s}", .{ path, switch (err) {
+            error.LanguagePackInvalid => "pack.json is missing, malformed, or declares an unknown schema or script",
+            error.LanguagePackOptions => "the options JSON is malformed (expected an object such as {\"kind\":\"domain\"})",
+            error.Io => "a file could not be read",
+            error.OutOfMemory => "out of memory",
+            else => "rejected",
+        }});
+        return statusFromError(err);
+    };
+    return .ok;
+}
+
+/// Load a language profile from JSON.
+///
+/// Compiled profiles cover the languages the build ships; this lets a language
+/// pack define its own policy instead of waiting for a core release. The profile
+/// is registered under its tag and takes precedence over compiled profiles for the
+/// scripts it claims (the engine's primary profile still wins for its own scripts).
+///
+/// ```json
+/// {"tag":"xx-Latn","name":"Example","scripts":["latin"],
+///  "segmentation":"boundary","unknown":"run",
+///  "fold":{"form":"nfkc","case_fold":true},
+///  "ngrams":{"enabled":false}}
+/// ```
+export fn nx_load_profile(
+    engine: ?*NxEngine,
+    json: ?[*]const u8,
+    json_len: usize,
+) callconv(.c) NxStatus {
+    const ptr = engine orelse return .invalid_config;
+    ptr.lock.lock();
+    defer ptr.lock.unlock();
+    if (json_len == 0) return .invalid_config;
+    const bytes = (json orelse return .invalid_config)[0..json_len];
+    const owned = lang.parse(ptr.allocator, bytes) catch |err| {
+        // "invalid config" alone left a caller writing a profile to guess which field was wrong.
+        diag.set("profile JSON: {s}", .{switch (err) {
+            error.MalformedJson => "not valid JSON",
+            error.SchemaMismatch => "valid JSON, but not a profile object",
+            error.MissingField => "\"tag\" and a non-empty \"scripts\" list are required",
+            error.UnknownValue => "a \"scripts\" entry or a mode name is not known to this runtime",
+            error.InvalidProfile => "internally inconsistent",
+            error.OutOfMemory => "out of memory",
+        }});
+        return statusFromError(err);
+    };
+    _ = ptr.tokenizer.registerProfile(owned) catch |err| return statusFromError(err);
+    return .ok;
+}
+
+/// BCP 47 tags of the profiles registered at runtime, in registration order.
+export fn nx_engine_profile_count(engine: ?*NxEngine) callconv(.c) u32 {
+    const ptr = engine orelse return 0;
+    return @intCast(ptr.tokenizer.runtime_profiles.items.len);
+}
+
+export fn nx_engine_profile_tag_at(engine: ?*NxEngine, index: u32) callconv(.c) ?[*:0]const u8 {
+    const ptr = engine orelse return null;
+    if (index >= ptr.tokenizer.runtime_profiles.items.len) return null;
+    return ptr.tokenizer.runtime_profiles.items[index].profile.tag.ptr;
+}
+
+fn loadLanguagePack(engine: *NxEngine, dir: []const u8, options_json: ?[*:0]const u8) !void {
+    const mem = engine.allocator;
+    // `{"kind": "base" | "domain" | "user"}` decides which source the pack's lexicon
+    // reports. A language pack for a domain should not look like the base dictionary.
+    const target_kind = pack_mod.parseKind(options_json) orelse return error.LanguagePackOptions;
+
+    const manifest_text = try readPackFile(mem, dir, "pack.json");
+    defer mem.free(manifest_text);
+
+    var parsed = pack_mod.parse(mem, manifest_text) catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        else => return error.LanguagePackInvalid,
+    };
+    defer parsed.deinit();
+    const manifest = parsed.value;
+
+    // A pack may carry its own policy in `profile.json`; without it the tag must
+    // resolve to a compiled profile. A pack that defines a language also scopes its
+    // connection matrix to that language.
+    var pack_profile: ?*const lang.Profile = null;
+    if (readPackFile(mem, dir, "profile.json")) |profile_text| {
+        defer mem.free(profile_text);
+        try verifyPackHash(mem, dir, "profile.json", manifest.profile_sha256);
+        const owned = lang.parse(mem, profile_text) catch |err| switch (err) {
+            error.OutOfMemory => return error.OutOfMemory,
+            else => return error.LanguagePackInvalid,
+        };
+        const tag = owned.profile.tag;
+        // The pack's policy and its manifest have to describe the same language.
+        if (!std.mem.eql(u8, tag, manifest.tag)) {
+            owned.deinit(mem);
+            return error.LanguagePackInvalid;
+        }
+        if (engine.tokenizer.findRuntimeProfile(tag)) |existing| {
+            // Already registered: loading the same pack twice is a no-op.
+            owned.deinit(mem);
+            pack_profile = existing;
+        } else if (lang.find(tag)) |compiled| {
+            owned.deinit(mem);
+            pack_profile = compiled;
+        } else {
+            _ = engine.tokenizer.registerProfile(owned) catch |err| switch (err) {
+                error.OutOfMemory => return error.OutOfMemory,
+                else => return error.LanguagePackInvalid,
+            };
+            pack_profile = &owned.profile;
+        }
+    } else |_| {}
+
+    const profile = pack_profile orelse
+        lang.find(manifest.tag) orelse
+        engine.tokenizer.findRuntimeProfile(manifest.tag) orelse
+        return error.LanguagePackInvalid;
+    const index = try engine.tokenizer.addLexicon(profile);
+    errdefer engine.tokenizer.removeLastLexicon();
+
+    if (manifest.dict) |relative| {
+        try verifyPackHash(mem, dir, relative, manifest.dict_sha256);
+        const path = try bundle_mod.joinPath(mem, dir, relative);
+        defer mem.free(path);
+        const path_z = try mem.dupeZ(u8, path);
+        defer mem.free(path_z);
+        const kind: DictTarget.Kind = switch (target_kind) {
+            .base => .base,
+            .domain => .domain,
+            .user => .user,
+        };
+        try loadDictFile(engine, path_z.ptr, .{ .lexicon = index, .kind = kind });
+    }
+
+    if (manifest.bigram) |relative| {
+        try verifyPackHash(mem, dir, relative, manifest.bigram_sha256);
+        const bytes = try readPackFile(mem, dir, relative);
+        defer mem.free(bytes);
+        const table = pack_mod.decodeBigram(mem, bytes, manifest.bigram_rows, manifest.bigram_cols) catch |err| switch (err) {
+            error.OutOfMemory => return error.OutOfMemory,
+            else => return error.LanguagePackInvalid,
+        };
+        // A pack with its own profile binds the matrix to its own lexicon, so a
+        // Japanese pack keeps its costs for Han characters the Chinese primary also
+        // claims. A pack without a profile can only provide an engine-wide default.
+        if (pack_profile != null) {
+            engine.tokenizer.setLexiconBigram(@intCast(index), table) catch |err| switch (err) {
+                error.OutOfMemory => {
+                    var owned = table;
+                    owned.deinit(mem);
+                    return error.OutOfMemory;
+                },
+                else => return error.LanguagePackInvalid,
+            };
+        } else {
+            engine.tokenizer.setGlobalBigram(table) catch |err| switch (err) {
+                error.OutOfMemory => {
+                    var owned = table;
+                    owned.deinit(mem);
+                    return error.OutOfMemory;
+                },
+                else => return error.LanguagePackInvalid,
+            };
+        }
+    }
+}
+
+fn readPackFile(mem: std.mem.Allocator, dir: []const u8, relative: []const u8) ![]u8 {
+    const path = try bundle_mod.joinPath(mem, dir, relative);
+    defer mem.free(path);
+    const path_z = try mem.dupeZ(u8, path);
+    defer mem.free(path_z);
+    return bundle_mod.readFile(mem, path_z.ptr) catch error.Io;
+}
+
+fn verifyPackHash(
+    mem: std.mem.Allocator,
+    dir: []const u8,
+    relative: []const u8,
+    expected: ?[]const u8,
+) !void {
+    const want = expected orelse return;
+    const path = try bundle_mod.joinPath(mem, dir, relative);
+    defer mem.free(path);
+    const path_z = try mem.dupeZ(u8, path);
+    defer mem.free(path_z);
+    const digest = bundle_mod.sha256File(path_z.ptr) catch return error.Io;
+    var hex_buffer: [64]u8 = undefined;
+    const actual = bundle_mod.hexOf(digest, &hex_buffer);
+    if (!std.ascii.eqlIgnoreCase(actual, want)) {
+        diag.set("language pack file {s} has hash {s}, manifest says {s}", .{ relative, actual, want });
+        return error.LanguagePackHash;
+    }
+}
+
+/// BCP 47 tag of the profile this engine resolves for `script_id`.
+///
+/// `NxToken.script` says which writing system a token is in; this says which
+/// language policy that writing system falls under *for this engine*, including any
+/// profile a language pack registered. Returns NULL when the id is out of range.
+export fn nx_engine_profile_tag_for_script(
+    engine: ?*NxEngine,
+    script_id: u16,
+) callconv(.c) ?[*:0]const u8 {
+    const ptr = engine orelse return null;
+    if (script_id >= lang.script_count) return null;
+    const profile = ptr.tokenizer.profileForScript(@enumFromInt(script_id));
+    return profile.tag.ptr;
+}
+
+/// Number of lexicons attached to the engine, including the primary one.
+export fn nx_engine_lexicon_count(engine: ?*NxEngine) callconv(.c) u32 {
+    const ptr = engine orelse return 0;
+    return @intCast(ptr.tokenizer.lexiconCount());
+}
+
+/// Attach connection costs indexed by POS class, or clear them with NULL.
+///
+/// `costs` is a row-major `rows * cols` table; entry `[left][right]` is added when
+/// a word with `left`'s pos_id is followed by a word with `right`'s pos_id. Costs
+/// are scores: a positive value makes the transition more attractive. Class 0 is
+/// the class used by rule and unknown edges. With no table the decoder runs the
+/// unigram fast path.
+export fn nx_set_bigram_matrix(
+    engine: ?*NxEngine,
+    costs: ?[*]const f32,
+    cost_count: usize,
+    rows: u32,
+    cols: u32,
+) callconv(.c) NxStatus {
+    return setBigramMatrix(engine, &.{}, costs, cost_count, rows, cols);
+}
+
+/// Attach connection costs scoped to the scripts of `profile_tag`, or clear that
+/// scope with `costs == NULL`.
+///
+/// A scoped matrix wins over the engine-wide one for transitions whose tokens are
+/// written in those scripts, so a Japanese pack and a Chinese lexicon can carry
+/// different tables in one engine.
+export fn nx_set_bigram_matrix_for(
+    engine: ?*NxEngine,
+    profile_tag: ?[*:0]const u8,
+    costs: ?[*]const f32,
+    cost_count: usize,
+    rows: u32,
+    cols: u32,
+) callconv(.c) NxStatus {
+    const ptr = engine orelse return .invalid_config;
+    const tag_ptr = profile_tag orelse {
+        diag.set("a profile tag is required to scope a connection matrix", .{});
+        return .invalid_config;
+    };
+    const text = std.mem.span(tag_ptr);
+    if (text.len == 0) {
+        diag.set("a profile tag is required to scope a connection matrix", .{});
+        return .invalid_config;
+    }
+    const profile = lang.find(text) orelse ptr.tokenizer.findRuntimeProfile(text) orelse {
+        diag.set("unknown profile tag {s}; nx_profile_tag_at lists what this build has", .{text});
+        return .invalid_config;
+    };
+    return setBigramMatrix(engine, profile.scripts, costs, cost_count, rows, cols);
+}
+
+fn setBigramMatrix(
+    engine: ?*NxEngine,
+    scripts: []const unicode.lookup.Script,
+    costs: ?[*]const f32,
+    cost_count: usize,
+    rows: u32,
+    cols: u32,
+) NxStatus {
+    const locked = engine orelse return .invalid_config;
+    locked.lock.lock();
+    defer locked.lock.unlock();
+    const ptr = engine orelse return .invalid_config;
+
+    if (scripts.len == 0) {
+        // Clearing the global scope: drop any existing engine-wide table.
+        var index: usize = 0;
+        while (index < ptr.tokenizer.bigrams.items.len) {
+            if (ptr.tokenizer.bigrams.items[index].scripts.len != 0) {
+                index += 1;
+                continue;
+            }
+            ptr.tokenizer.bigrams.items[index].deinit(ptr.allocator);
+            _ = ptr.tokenizer.bigrams.orderedRemove(index);
+        }
+        if (costs == null) return .ok;
+    } else if (costs == null) {
+        // Clearing a scoped table.
+        var index: usize = 0;
+        while (index < ptr.tokenizer.bigrams.items.len) {
+            const entry = &ptr.tokenizer.bigrams.items[index];
+            if (!sameScriptSet(entry.scripts, scripts)) {
+                index += 1;
+                continue;
+            }
+            entry.deinit(ptr.allocator);
+            _ = ptr.tokenizer.bigrams.orderedRemove(index);
+        }
+        return .ok;
+    }
+
+    const values = costs orelse {
+        diag.set("a connection matrix needs costs, not a NULL pointer", .{});
+        return .invalid_config;
+    };
+    if (rows == 0 or cols == 0) {
+        diag.set("a connection matrix needs rows and cols, got {d}x{d}", .{ rows, cols });
+        return .invalid_config;
+    }
+    if (rows > 0xFFFF or cols > 0xFFFF) {
+        diag.set("a connection matrix is at most 65535x65535, got {d}x{d}", .{ rows, cols });
+        return .invalid_config;
+    }
+    const count = @as(usize, rows) * cols;
+    if (cost_count < count) {
+        // The reason this parameter exists: without it the call read `rows * cols` floats from a
+        // buffer of unknown size, and a short one was read past its end.
+        diag.set(
+            "{d}x{d} needs {d} costs, but the caller passed {d}",
+            .{ rows, cols, count, cost_count },
+        );
+        return .invalid_config;
+    }
+    var table = bigram_mod.Bigram.init(ptr.allocator, @intCast(rows), @intCast(cols)) catch return .out_of_memory;
+    errdefer table.deinit(ptr.allocator);
+    for (0..count) |index| {
+        if (!std.math.isFinite(values[index])) {
+            diag.set("connection cost {d} is not a finite number", .{index});
+            return .invalid_config;
+        }
+        table.costs[index] = values[index];
+    }
+    if (scripts.len == 0) {
+        ptr.tokenizer.setGlobalBigram(table) catch |err| return statusFromError(err);
+    } else {
+        ptr.tokenizer.setScopedBigram(scripts, table) catch |err| return statusFromError(err);
+    }
+    return .ok;
+}
+
+fn sameScriptSet(a: []const unicode.lookup.Script, b: []const unicode.lookup.Script) bool {
+    if (a.len != b.len) return false;
+    for (a) |value| {
+        var found = false;
+        for (b) |candidate| {
+            if (candidate == value) found = true;
+        }
+        if (!found) return false;
+    }
+    return true;
+}
+
 fn createEngine(engine_allocator: std.mem.Allocator, config: ?*const NxConfig) !*NxEngine {
+    return createEngineWithProfile(engine_allocator, config, lang.default());
+}
+
+fn createEngineWithProfile(
+    engine_allocator: std.mem.Allocator,
+    config: ?*const NxConfig,
+    profile: *const lang.Profile,
+) !*NxEngine {
+    // Every constructor comes through here, so this is the one place that must forget a
+    // previous failure's detail.
+    diag.clear();
     const engine = try engine_allocator.create(NxEngine);
-    const tokenizer = tokenizer_mod.Tokenizer.init(engine_allocator) catch |err| {
+    const tokenizer = tokenizer_mod.Tokenizer.initWithProfile(engine_allocator, profile) catch |err| {
         engine_allocator.destroy(engine);
         return err;
     };
@@ -167,9 +771,10 @@ fn createEngine(engine_allocator: std.mem.Allocator, config: ?*const NxConfig) !
 
     if (config) |cfg| {
         engine.tokenizer.preserve_whitespace = cfg.preserve_whitespace != 0;
-        if (cfg.dict_path) |path| try loadDictFile(engine, path, .base);
-        if (cfg.user_dict_path) |path| try loadDictFile(engine, path, .user);
-        if (cfg.domain_dict_path) |path| try loadDictFile(engine, path, .domain);
+        engine.plugins_enabled = cfg.enable_plugins != 0;
+        if (cfg.dict_path) |path| try loadDictFile(engine, path, .{ .kind = .base });
+        if (cfg.user_dict_path) |path| try loadDictFile(engine, path, .{ .kind = .user });
+        if (cfg.domain_dict_path) |path| try loadDictFile(engine, path, .{ .kind = .domain });
     }
     return engine;
 }
@@ -180,7 +785,37 @@ fn destroyEngine(engine: *NxEngine) void {
     engine.plugins.deinit(engine_allocator);
     engine.tokenizer.deinit();
     if (engine.dict_mapping) |mapping| mapping.close();
+    // The tokenizer holds the profile by pointer, so it dies first.
+    if (engine.owned_profile) |owned| owned.deinit(engine_allocator);
     engine_allocator.destroy(engine);
+}
+
+/// Load one provider without taking the engine lock. `nx_load_plugin` and the bundle
+/// loader both come through here; the second already holds the exclusive lock.
+fn loadPluginLocked(ptr: *NxEngine, path: [*:0]const u8, config_json: ?[*:0]const u8) NxStatus {
+    const plugin = plugin_mod.load(ptr.allocator, path, config_json) catch |err| {
+        // Five different failures used to collapse into "could not be loaded", which says nothing
+        // about whether the library is missing, exports the wrong symbols, or targets another ABI.
+        if (diag.get()[0] == 0) {
+            const reason: []const u8 = switch (err) {
+                error.PluginOpenFailed => "the library or one of its dependencies could not be opened",
+                error.PluginSymbolMissing => "it does not export nx_plugin_init, nx_plugin_free, and nx_plugin_get_info",
+                error.PluginInitFailed => "nx_plugin_init refused the configuration",
+                error.PluginInfoFailed => "nx_plugin_get_info failed",
+                error.PluginAbiMismatch => "its ABI version is outside the range this core accepts",
+                error.PluginKindMismatch => "its provider kind is not one this core accepts",
+                error.OutOfMemory => "out of memory",
+            };
+            diag.set("plugin {s}: {s}", .{ std.mem.span(path), reason });
+        }
+        return .plugin;
+    };
+    ptr.plugins.append(ptr.allocator, plugin) catch |err| {
+        var owned = plugin;
+        owned.close();
+        return statusFromError(err);
+    };
+    return .ok;
 }
 
 export fn nx_load_plugin(
@@ -189,14 +824,11 @@ export fn nx_load_plugin(
     config_json: ?[*:0]const u8,
 ) callconv(.c) NxStatus {
     const ptr = engine orelse return .invalid_config;
+    diag.clear();
     const path = plugin_path orelse return .invalid_config;
-    const plugin = plugin_mod.load(ptr.allocator, path, config_json) catch return .plugin;
-    ptr.plugins.append(ptr.allocator, plugin) catch |err| {
-        var owned = plugin;
-        owned.close();
-        return statusFromError(err);
-    };
-    return .ok;
+    ptr.lock.lock();
+    defer ptr.lock.unlock();
+    return loadPluginLocked(ptr, path, config_json);
 }
 
 /// Report how many providers are loaded on this engine.
@@ -264,6 +896,8 @@ export fn nx_load_domain_bundle(
     options_json: ?[*:0]const u8,
 ) callconv(.c) NxStatus {
     const ptr = engine orelse return .invalid_config;
+    ptr.lock.lock();
+    defer ptr.lock.unlock();
     const dir = release_dir orelse return .invalid_config;
     loadDomainBundle(ptr, std.mem.span(dir), if (options_json) |json| std.mem.span(json) else null) catch |err|
         return statusFromError(err);
@@ -322,7 +956,27 @@ fn loadDomainBundle(engine: *NxEngine, release_dir: []const u8, options_json: ?[
     defer manifest.deinit();
 
     if (manifest.core_compat) |required| {
-        if (!bundle_mod.coreCompatible(runtime_version, required)) return error.DomainBundleIncompatible;
+        if (!bundle_mod.coreCompatible(runtime_version, required)) {
+            // Name both versions: "incompatible" alone leaves the reader to guess whether the
+            // bundle is old, the runtime is old, or the range was mistyped.
+            diag.set(
+                "bundle {s} requires core {s} but this runtime is {s}",
+                .{ release_dir, required, runtime_version },
+            );
+            return error.DomainBundleIncompatible;
+        }
+    }
+
+    if (manifest.plugin_abi) |required| {
+        const min = plugin_mod.min_abi_version;
+        const max = plugin_mod.max_abi_version;
+        if (required < min or required > max) {
+            diag.set(
+                "bundle {s} targets plugin ABI {d} but this runtime accepts {d}..{d}",
+                .{ release_dir, required, min, max },
+            );
+            return error.DomainBundleIncompatible;
+        }
     }
 
     if (options.dict) {
@@ -331,7 +985,7 @@ fn loadDomainBundle(engine: *NxEngine, release_dir: []const u8, options_json: ?[
             defer mem_allocator.free(dict_path);
             const dict_path_z = try mem_allocator.dupeZ(u8, dict_path);
             defer mem_allocator.free(dict_path_z);
-            try loadDictFile(engine, dict_path_z.ptr, .domain);
+            try loadDictFile(engine, dict_path_z.ptr, .{ .kind = .domain });
         }
     }
 
@@ -340,6 +994,10 @@ fn loadDomainBundle(engine: *NxEngine, release_dir: []const u8, options_json: ?[
     // A bundle whose providers exist only for other platforms is not loadable here; say so
     // instead of quietly returning a tokenizer without its providers.
     if (manifest.plugins.len == 0 and manifest.declared_plugins > 0) {
+        diag.set(
+            "bundle {s} declares providers but ships none for this platform",
+            .{release_dir},
+        );
         return error.DomainBundleIncompatible;
     }
 
@@ -364,7 +1022,7 @@ fn loadDomainBundle(engine: *NxEngine, release_dir: []const u8, options_json: ?[
         const config_z = try mem_allocator.dupeZ(u8, config);
         defer mem_allocator.free(config_z);
 
-        const status = nx_load_plugin(engine, plugin_path_z.ptr, config_z.ptr);
+        const status = loadPluginLocked(engine, plugin_path_z.ptr, config_z.ptr);
         if (status != .ok) return error.DomainBundlePlugin;
     }
 }
@@ -445,9 +1103,20 @@ export fn nx_load_rules_json(
     json_len: usize,
 ) callconv(.c) NxStatus {
     const ptr = engine orelse return .invalid_config;
-    if (json_len > max_rules_json_bytes) return .invalid_config;
+    ptr.lock.lock();
+    defer ptr.lock.unlock();
+    if (json_len > max_rules_json_bytes) {
+        diag.set("rules JSON is larger than {d} bytes", .{max_rules_json_bytes});
+        return .invalid_config;
+    }
     const bytes = (json orelse return .invalid_config)[0..json_len];
-    ptr.tokenizer.loadRulesJson(bytes) catch |err| return statusFromError(err);
+    ptr.tokenizer.loadRulesJson(bytes) catch |err| {
+        diag.set("rules JSON: {s}", .{switch (err) {
+            error.InvalidRules => "a rule is malformed",
+            error.OutOfMemory => "out of memory",
+        }});
+        return statusFromError(err);
+    };
     return .ok;
 }
 
@@ -857,7 +1526,7 @@ fn fillBatchResults(
 export fn nx_reload_user_dict(engine: ?*NxEngine, user_dict_path: ?[*:0]const u8) callconv(.c) NxStatus {
     const ptr = engine orelse return .invalid_config;
     const path = user_dict_path orelse return .invalid_config;
-    loadDictFile(ptr, path, .user) catch |err| return statusFromError(err);
+    loadDictFile(ptr, path, .{ .kind = .user }) catch |err| return statusFromError(err);
     return .ok;
 }
 
@@ -870,12 +1539,37 @@ export fn nx_add_word(
     pos_id: u16,
 ) callconv(.c) NxStatus {
     const ptr = engine orelse return .invalid_config;
-    if (word_len > max_dict_word_bytes or !std.math.isFinite(score)) return .invalid_config;
-    const bytes = (word orelse return .invalid_config)[0..word_len];
+    ptr.lock.lock();
+    defer ptr.lock.unlock();
+    if (word_len > max_dict_word_bytes) {
+        diag.set("a word is at most {d} bytes, got {d}", .{ max_dict_word_bytes, word_len });
+        return .invalid_config;
+    }
+    if (!std.math.isFinite(score)) {
+        diag.set("a word score must be a finite number", .{});
+        return .invalid_config;
+    }
+    if (word_len == 0) {
+        diag.set("a word cannot be empty", .{});
+        return .invalid_config;
+    }
+    const bytes = (word orelse {
+        diag.set("a word pointer is required", .{});
+        return .invalid_config;
+    })[0..word_len];
     validateDictionaryWord(bytes, score) catch |err| return statusFromError(err);
     const id = if (word_id == 0) nextWordId(&ptr.next_word_id) catch return .invalid_config else word_id;
     ptr.tokenizer.addWord(bytes, id, score, pos_id) catch |err| return statusFromError(err);
     return .ok;
+}
+
+/// Detail for the last failure **on this thread**, or "" when there is none.
+///
+/// A status code says what class of failure happened; this says why. It is thread-local,
+/// like `errno`, so a shared engine cannot mix two callers' messages. Read it immediately
+/// after a failing call: the next failing call on the same thread overwrites it.
+export fn nx_last_error() callconv(.c) [*:0]const u8 {
+    return diag.get();
 }
 
 export fn nx_status_message(status: NxStatus) callconv(.c) [*:0]const u8 {
@@ -903,8 +1597,20 @@ fn statusFromError(err: anyerror) NxStatus {
         error.OutOfMemory => .out_of_memory,
         error.InvalidRules,
         error.InvalidDictionary,
+        error.DictionaryFoldMismatch,
         error.InputTooLarge,
         error.RuleMatchBudgetExceeded,
+        error.LexiconNeedsScripts,
+        error.LanguagePackInvalid,
+        error.LanguagePackOptions,
+        error.InvalidProfile,
+        error.MalformedJson,
+        error.SchemaMismatch,
+        error.MissingField,
+        error.UnknownValue,
+        error.DuplicateProfile,
+        error.ProfileScriptConflict,
+        error.UnsupportedTrieClone,
         // A bundle that names an unsupported schema or an incompatible core is a
         // configuration problem, not an I/O or plugin failure.
         error.DomainBundleInvalid,
@@ -924,6 +1630,7 @@ fn statusFromError(err: anyerror) NxStatus {
         error.PluginKindMismatch,
         error.PluginProvideFailed,
         error.PluginCandidateInvalid,
+        error.PluginTagFailed,
         error.PluginInputTooLarge,
         // Hash mismatch means the bundle on disk is not the one that was published.
         error.DomainBundleHash,
@@ -933,6 +1640,34 @@ fn statusFromError(err: anyerror) NxStatus {
     };
 }
 
+/// Offset of the first byte sequence that is not valid UTF-8.
+///
+/// The status alone says "invalid utf-8" without saying where, and a caller holding a multi-megabyte
+/// buffer has no cheap way to find out. This runs only on the failure path.
+fn firstInvalidUtf8(bytes: []const u8) usize {
+    var index: usize = 0;
+    while (index < bytes.len) {
+        const width = std.unicode.utf8ByteSequenceLength(bytes[index]) catch return index;
+        if (index + width > bytes.len) return index;
+        _ = std.unicode.utf8Decode(bytes[index..][0..width]) catch return index;
+        index += width;
+    }
+    return bytes.len;
+}
+
+test "the first invalid UTF-8 offset is the offending byte" {
+    try std.testing.expectEqual(@as(usize, 0), firstInvalidUtf8(&[_]u8{ 0x80, 0x80 }));
+    try std.testing.expectEqual(@as(usize, 2), firstInvalidUtf8(&[_]u8{ 'a', 'b', 0x80 }));
+    try std.testing.expectEqual(@as(usize, 4), firstInvalidUtf8(&[_]u8{ 'a', 'b', 'c', 'd', 0xE4, 0xB8 }));
+    // Overlong, surrogate and beyond-U+10FFFF sequences are invalid despite plausible lengths.
+    try std.testing.expectEqual(@as(usize, 0), firstInvalidUtf8(&[_]u8{ 0xC0, 0x80 }));
+    try std.testing.expectEqual(@as(usize, 0), firstInvalidUtf8(&[_]u8{ 0xED, 0xA0, 0x80 }));
+    try std.testing.expectEqual(@as(usize, 0), firstInvalidUtf8(&[_]u8{ 0xF4, 0x90, 0x80, 0x80 }));
+    // Valid input reports the end: there is no bad byte.
+    try std.testing.expectEqual(@as(usize, 6), firstInvalidUtf8("abcdef"));
+    try std.testing.expectEqual(@as(usize, 9), firstInvalidUtf8("\u{5357}\u{4eac}\u{5e02}"));
+}
+
 fn tokenizeSegmented(
     engine: *NxEngine,
     bytes: []const u8,
@@ -940,9 +1675,25 @@ fn tokenizeSegmented(
     cb: NxTokenCallback,
     user_data: ?*anyopaque,
 ) NxStatus {
-    var iter = SegmentIter.init(bytes);
-    while (iter.next() catch |err| return statusFromError(err)) |segment| {
-        var edges = tokenizeWithPlugins(engine, segment.bytes, mode) catch |err| return statusFromError(err);
+    var iter = SegmentIter.init(engine.allocator, bytes) catch |err| {
+        if (err == error.InvalidUtf8) {
+            diag.set("invalid utf-8 at byte {d}", .{firstInvalidUtf8(bytes)});
+        }
+        return statusFromError(err);
+    };
+    defer iter.deinit();
+    while (iter.next() catch |err| {
+        if (err == error.InvalidUtf8) {
+            diag.set("invalid utf-8 at byte {d}", .{firstInvalidUtf8(bytes)});
+        }
+        return statusFromError(err);
+    }) |segment| {
+        var edges = tokenizeWithPlugins(engine, segment.bytes, mode) catch |err| {
+            if (err == error.InvalidUtf8) {
+                diag.set("invalid utf-8 at byte {d}", .{firstInvalidUtf8(bytes)});
+            }
+            return statusFromError(err);
+        };
         defer edges.deinit(engine.allocator);
         for (edges.items) |edge| {
             const token = toAbiToken(edge, segment.start_byte, segment.start_char);
@@ -958,7 +1709,8 @@ fn collectSegmentedTokens(
     mode: tokenizer_mod.Mode,
     out: *std.ArrayListUnmanaged(NxToken),
 ) NxStatus {
-    var iter = SegmentIter.init(bytes);
+    var iter = SegmentIter.init(engine.allocator, bytes) catch |err| return statusFromError(err);
+    defer iter.deinit();
     while (iter.next() catch |err| return statusFromError(err)) |segment| {
         var edges = tokenizeWithPlugins(engine, segment.bytes, mode) catch |err| return statusFromError(err);
         defer edges.deinit(engine.allocator);
@@ -979,6 +1731,7 @@ fn toAbiToken(edge: types.NxEdge, byte_base: u32, char_base: u32) NxToken {
         .pos_id = edge.pos_id,
         .source = @intFromEnum(edge.source),
         .flags = edge.flags,
+        .script = edge.script,
         .score = edge.score,
     };
 }
@@ -989,7 +1742,10 @@ const TokenizeHookCtx = struct {
 };
 
 fn tokenizeWithPlugins(engine: *NxEngine, bytes: []const u8, mode: tokenizer_mod.Mode) !std.ArrayListUnmanaged(types.NxEdge) {
-    if (engine.plugins.items.len == 0) return engine.tokenizer.tokenizeMode(bytes, mode);
+    engine.lock.lockShared();
+    defer engine.lock.unlockShared();
+    if (!engine.plugins_enabled or engine.plugins.items.len == 0)
+        return engine.tokenizer.tokenizeMode(bytes, mode);
     var ctx = TokenizeHookCtx{ .engine = engine, .text = bytes };
     return engine.tokenizer.tokenizeModeWithHooks(bytes, mode, .{
         .ctx = &ctx,
@@ -1031,6 +1787,11 @@ fn afterPluginDecode(ctx_ptr: ?*anyopaque, path: *std.ArrayListUnmanaged(types.N
         if (plugin.kind != 5) continue;
         try plugin.expandTokens(ctx.text, chars, path);
     }
+    // POS tagging runs last so it sees exactly the tokens the caller receives.
+    for (ctx.engine.plugins.items) |*plugin| {
+        if (plugin.kind != 6) continue;
+        try plugin.tagTokens(ctx.text, chars, path);
+    }
 }
 
 const Segment = struct {
@@ -1040,36 +1801,87 @@ const Segment = struct {
 };
 
 const SegmentIter = struct {
+    mem: std.mem.Allocator,
     bytes: []const u8,
-    byte_pos: usize = 0,
+    codepoints: []const u32,
+    offsets: []const u32,
+    cluster_starts: []const bool,
+    cp_pos: usize = 0,
     char_pos: u32 = 0,
 
-    fn init(bytes: []const u8) SegmentIter {
-        return .{ .bytes = bytes };
+    /// Decode the input once and precompute grapheme-cluster boundaries.
+    ///
+    /// `start_char` is reported in clusters because that is the unit the tokenizer
+    /// uses, so chunk offsets must be cluster-aligned too: cutting inside a
+    /// cluster would let the two halves tokenize differently.
+    fn init(mem: std.mem.Allocator, bytes: []const u8) !SegmentIter {
+        const codepoints = try unicode.text.decode(mem, bytes);
+        errdefer mem.free(codepoints);
+        const offsets = try mem.alloc(u32, codepoints.len + 1);
+        errdefer mem.free(offsets);
+        const cluster_starts = try mem.alloc(bool, codepoints.len + 1);
+        errdefer mem.free(cluster_starts);
+
+        var byte: u32 = 0;
+        for (codepoints, 0..) |codepoint, index| {
+            offsets[index] = byte;
+            byte += std.unicode.utf8CodepointSequenceLength(@intCast(codepoint)) catch 1;
+        }
+        offsets[codepoints.len] = byte;
+
+        @memset(cluster_starts, false);
+        cluster_starts[codepoints.len] = true;
+        var iterator = unicode.grapheme.Iterator.init(codepoints);
+        while (iterator.next()) |cluster| cluster_starts[cluster.start] = true;
+
+        return .{
+            .mem = mem,
+            .bytes = bytes,
+            .codepoints = codepoints,
+            .offsets = offsets,
+            .cluster_starts = cluster_starts,
+        };
     }
 
-    fn next(self: *SegmentIter) scanner.ScanError!?Segment {
-        while (self.byte_pos < self.bytes.len) {
-            const start_byte = self.byte_pos;
-            const start_char = self.char_pos;
-            var i = start_byte;
-            var chars: u32 = 0;
-            while (i < self.bytes.len) {
-                const cp, _ = try scanner.nextCodepoint(self.bytes, &i);
-                chars += 1;
-                if (isSegmentBoundary(cp) or chars >= max_segment_chars) break;
+    fn deinit(self: *SegmentIter) void {
+        self.mem.free(self.cluster_starts);
+        self.mem.free(self.offsets);
+        self.mem.free(self.codepoints);
+    }
+
+    /// Cut the input into independently tokenizable chunks.
+    ///
+    /// Chunks end at a strong separator, or at the last whitespace once the chunk
+    /// grows past `max_segment_chars`. Both cut points are cluster boundaries.
+    fn next(self: *SegmentIter) !?Segment {
+        if (self.cp_pos >= self.codepoints.len) return null;
+        const start_cp = self.cp_pos;
+        const start_char = self.char_pos;
+        var end = start_cp;
+        var clusters: u32 = 0;
+        var last_space_end: ?usize = null;
+
+        while (end < self.codepoints.len) {
+            end += 1;
+            // Only finish a cluster at a cluster boundary.
+            if (end < self.codepoints.len and !self.cluster_starts[end]) continue;
+            clusters += 1;
+            const last = self.codepoints[end - 1];
+            if (isSegmentBoundary(last)) break;
+            if (clusters >= max_segment_chars) {
+                if (last_space_end) |cut| end = cut;
+                break;
             }
-            self.byte_pos = i;
-            self.char_pos += chars;
-            if (i > start_byte) {
-                return .{
-                    .bytes = self.bytes[start_byte..i],
-                    .start_byte = @intCast(start_byte),
-                    .start_char = start_char,
-                };
-            }
+            if (last == ' ' or last == '\t') last_space_end = end;
         }
-        return null;
+
+        self.cp_pos = end;
+        self.char_pos += clusters;
+        return .{
+            .bytes = self.bytes[self.offsets[start_cp]..self.offsets[end]],
+            .start_byte = self.offsets[start_cp],
+            .start_char = start_char,
+        };
     }
 };
 
@@ -1084,32 +1896,83 @@ fn isSegmentBoundary(cp: u32) bool {
     };
 }
 
-const DictTarget = enum { base, user, domain };
+const DictTarget = struct {
+    /// Index into the tokenizer's lexicon set; 0 is the primary lexicon.
+    lexicon: usize = 0,
+    kind: Kind = .base,
+
+    const Kind = enum { base, user, domain };
+};
 
 fn loadDictFile(engine: *NxEngine, path: [*:0]const u8, target: DictTarget) !void {
-    if (target == .base and builtin.os.tag == .windows and engine.tokenizer.isDictEmpty()) {
-        if (try loadMappedDat(engine, path)) return;
+    if (target.kind == .base and target.lexicon == 0 and engine.tokenizer.isDictEmpty()) {
+        // Mapping is an optimisation; if the platform or the file refuses, the parsed path below
+        // still loads the dictionary. This used to propagate the error and fail the whole load.
+        if (loadMappedDat(engine, path) catch false) return;
     }
     if (try isBinaryDict(path)) return loadBinaryDictFile(engine, path, target);
-    return loadTextDictFile(engine, path, target);
+    return loadTextDictFile(engine, path, target) catch |err| {
+        if (err == error.Io or err == error.FileNotFound) {
+            diag.set("cannot read lexicon {s}", .{std.mem.span(path)});
+        }
+        return err;
+    };
 }
 
 const MappedFile = struct {
     data: []const u8,
     file: if (builtin.os.tag == .windows) c.HANDLE else void,
     mapping: if (builtin.os.tag == .windows) c.HANDLE else void,
+    /// POSIX needs the page-aligned slice exactly as `mmap` returned it in order to unmap it; the
+    /// `data` view above drops the alignment when it is narrowed.
+    aligned: if (builtin.os.tag == .windows) void else []align(std.heap.page_size_min) const u8,
 
     fn close(self: MappedFile) void {
         if (builtin.os.tag == .windows) {
             _ = c.UnmapViewOfFile(self.data.ptr);
             _ = c.CloseHandle(self.mapping);
             _ = c.CloseHandle(self.file);
+        } else {
+            _ = c.munmap(@constCast(self.aligned.ptr), self.aligned.len);
         }
     }
 };
 
 fn mapFileReadOnly(path: [*:0]const u8) !MappedFile {
-    if (builtin.os.tag != .windows) return error.Io;
+    if (builtin.os.tag == .windows) {
+        return mapFileReadOnlyWindows(path);
+    }
+    // The same zero-copy arrangement on POSIX: the dictionary pages are shared by every engine in
+    // the process and reclaimed by the kernel, instead of each engine parsing 78 MB into its own
+    // heap. Without this, a Windows engine commits ~0.1 MB and a Linux one ~194 MB for the same
+    // file, which is not a difference a caller can be expected to reason about.
+    // libc, not std.posix: the Zig 0.16 standard library is mid-reorganisation (std.posix lost
+    // open/fstat/close), and these calls are the same on Linux and macOS.
+    const fd = c.open(path, c.O_RDONLY);
+    if (fd < 0) return error.Io;
+    defer _ = c.close(fd);
+
+    // The file size comes from `lseek`, not `fstat`: musl exposes `struct stat` as an opaque type
+    // to @cImport, so reading `st_size` does not compile there — which broke the musl shim until a
+    // cross-build was actually attempted.
+    const end = c.lseek(fd, 0, c.SEEK_END);
+    if (end < 0) return error.Io;
+    if (c.lseek(fd, 0, c.SEEK_SET) < 0) return error.Io;
+    const size: usize = @intCast(end);
+    if (size == 0) return error.InvalidDictionary;
+    if (size > max_dict_file_bytes) return error.InputTooLarge;
+
+    const view = c.mmap(null, size, c.PROT_READ, c.MAP_PRIVATE, fd, 0);
+    if (view == c.MAP_FAILED) return error.Io;
+    // `mmap` returns a page-aligned view; `@alignCast` states that, which `@ptrCast` cannot.
+    const mapped: []align(std.heap.page_size_min) const u8 = @as(
+        [*]align(std.heap.page_size_min) const u8,
+        @alignCast(@ptrCast(view)),
+    )[0..size];
+    return .{ .data = mapped, .file = {}, .mapping = {}, .aligned = mapped };
+}
+
+fn mapFileReadOnlyWindows(path: [*:0]const u8) !MappedFile {
     const file = c.CreateFileA(path, c.GENERIC_READ, c.FILE_SHARE_READ, null, c.OPEN_EXISTING, c.FILE_ATTRIBUTE_NORMAL, null);
     if (file == c.INVALID_HANDLE_VALUE) return error.Io;
     errdefer _ = c.CloseHandle(file);
@@ -1128,6 +1991,7 @@ fn mapFileReadOnly(path: [*:0]const u8) !MappedFile {
         .data = @as([*]const u8, @ptrCast(view))[0..low],
         .file = file,
         .mapping = mapping,
+        .aligned = {},
     };
 }
 
@@ -1135,13 +1999,36 @@ fn loadMappedDat(engine: *NxEngine, path: [*:0]const u8) !bool {
     var mapping = try mapFileReadOnly(path);
     errdefer mapping.close();
     const data = mapping.data;
-    // Only the NXDICT2 layout carries POS IDs for zero-copy DAT matching.
-    if (data.len < dict_magic_v5.len + 12 or !std.mem.eql(u8, data[0..dict_magic_v5.len], dict_magic_v5)) {
+    // `parseBinaryDict` accepts NXDICT1, NXDICT2 and NXDICT3 and returns slices *into* `data`, so a
+    // mapping is already the right representation for all three. This guard used to accept only
+    // NXDICT2, which silently disabled zero-copy for every dictionary this project ships — the
+    // shipped file is NXDICT3, so each engine parsed 78 MB into its own heap instead of mapping it:
+    // 194 MB and 73 ms per engine, with nothing shared between them.
+    if (data.len < dict_magic_v4.len + 12) {
         mapping.close();
         return false;
     }
+    const layout = parseBinaryDict(data) catch |err| switch (err) {
+        // Not a dictionary this build understands: fall through to the text path, which reports a
+        // message the caller can act on.
+        error.InvalidDictionary => {
+            mapping.close();
+            return false;
+        },
+        else => return err,
+    };
 
-    const layout = try parseBinaryDict(data);
+    // Binary dictionaries store pre-folded keys, so the mapping is only usable when the declared
+    // fold equals the owning profile's — the same rule `loadBinaryDict` enforces. Skipping it here
+    // let a dictionary folded differently from its profile install silently, which no amount of
+    // correct tokenization of the shipped pair would have revealed.
+    const profile = engine.tokenizer.foldProfileAt(0);
+    if (!std.meta.eql(layout.fold, profile.fold)) {
+        mapping.close();
+        // Returning false hands the file to `loadBinaryDict`, which reports the mismatch with both
+        // folds spelled out; there is one place that owns that message, not two.
+        return false;
+    }
     engine.tokenizer.loadDatDictBorrowed(layout.nodes, layout.codepoints, layout.base, layout.check, layout.pos_ids);
     engine.next_word_id = layout.max_word_id + 1;
     engine.dict_mapping = mapping;
@@ -1164,7 +2051,9 @@ fn isBinaryDict(path: [*:0]const u8) !bool {
     var header: [dict_magic_v4.len]u8 = undefined;
     const n = c.fread(&header, 1, header.len, file);
     return n == header.len and
-        (std.mem.eql(u8, &header, dict_magic_v4) or std.mem.eql(u8, &header, dict_magic_v5));
+        (std.mem.eql(u8, &header, dict_magic_v4) or
+            std.mem.eql(u8, &header, dict_magic_v5) or
+            std.mem.eql(u8, &header, dict_magic_v6));
 }
 
 fn loadTextDictFile(engine: *NxEngine, path: [*:0]const u8, target: DictTarget) !void {
@@ -1174,8 +2063,8 @@ fn loadTextDictFile(engine: *NxEngine, path: [*:0]const u8, target: DictTarget) 
 }
 
 fn loadTextDict(engine: *NxEngine, data: []const u8, target: DictTarget) !void {
-    var staged_user: ?trie_mod.TempTrie = if (target == .user) try engine.tokenizer.cloneUserTrie() else null;
-    var staged_domain: ?trie_mod.TempTrie = if (target == .domain) try engine.tokenizer.cloneDomainTrie() else null;
+    var staged_user: ?trie_mod.TempTrie = if (target.kind == .user) try engine.tokenizer.cloneUserTrieAt(target.lexicon) else null;
+    var staged_domain: ?trie_mod.TempTrie = if (target.kind == .domain) try engine.tokenizer.cloneDomainTrieAt(target.lexicon) else null;
     defer if (staged_user) |*trie| trie.deinit();
     defer if (staged_domain) |*trie| trie.deinit();
     var next_id = engine.next_word_id;
@@ -1196,17 +2085,18 @@ fn loadTextDict(engine: *NxEngine, data: []const u8, target: DictTarget) !void {
         const pos_id = pos_tags.idOf(tag_text[0..tag_end]);
         try validateDictionaryWord(word, score);
         const word_id = try nextWordId(&next_id);
-        if (target == .base) {
-            try engine.tokenizer.addBaseWord(word, word_id, score, pos_id);
-        } else if (target == .user) {
-            try staged_user.?.insert(word, word_id, score, pos_id);
+        const profile = engine.tokenizer.foldProfileAt(target.lexicon);
+        if (target.kind == .base) {
+            try tokenizer_mod.insertFoldedWord(engine.allocator, engine.tokenizer.baseTrieAt(target.lexicon), profile, word, word_id, score, pos_id);
+        } else if (target.kind == .user) {
+            try tokenizer_mod.insertFoldedWord(engine.allocator, &staged_user.?, profile, word, word_id, score, pos_id);
         } else {
-            try staged_domain.?.insert(word, word_id, score, pos_id);
+            try tokenizer_mod.insertFoldedWord(engine.allocator, &staged_domain.?, profile, word, word_id, score, pos_id);
         }
     }
 
-    if (staged_user) |*trie| engine.tokenizer.swapUserTrie(trie);
-    if (staged_domain) |*trie| engine.tokenizer.swapDomainTrie(trie);
+    if (staged_user) |*trie| engine.tokenizer.swapUserTrieAt(target.lexicon, trie);
+    if (staged_domain) |*trie| engine.tokenizer.swapDomainTrieAt(target.lexicon, trie);
     engine.next_word_id = next_id;
 }
 
@@ -1218,19 +2108,38 @@ fn loadBinaryDictFile(engine: *NxEngine, path: [*:0]const u8, target: DictTarget
 
 fn loadBinaryDict(engine: *NxEngine, data: []const u8, target: DictTarget) !void {
     const layout = try parseBinaryDict(data);
+    // Binary dictionaries store pre-folded keys, so the declared fold must equal
+    // the profile's. A mismatch would produce a lexicon that never matches.
+    const profile = engine.tokenizer.foldProfileAt(target.lexicon);
+    if (!std.meta.eql(layout.fold, profile.fold)) {
+        // Every field the comparison reads has to appear here: printing only the form and
+        // case-fold once produced "nfkc+casefold does not match ... nfkc+casefold", which is
+        // worse than saying nothing.
+        var dict_buffer: [96]u8 = undefined;
+        var profile_buffer: [96]u8 = undefined;
+        diag.set(
+            "dictionary fold {s} does not match profile {s} fold {s}",
+            .{
+                lang.Fold.describe(&dict_buffer, layout.fold),
+                profile.tag,
+                lang.Fold.describe(&profile_buffer, profile.fold),
+            },
+        );
+        return error.DictionaryFoldMismatch;
+    }
 
-    if (target == .base and engine.tokenizer.isDictEmpty()) {
+    if (target.kind == .base and target.lexicon == 0 and engine.tokenizer.isDictEmpty()) {
         try engine.tokenizer.loadDatDict(layout.nodes, layout.codepoints, layout.base, layout.check, layout.pos_ids);
         engine.next_word_id = layout.max_word_id + 1;
         return;
     }
 
-    var staged = if (target == .domain) try engine.tokenizer.cloneDomainTrie() else try engine.tokenizer.cloneUserTrie();
+    var staged = if (target.kind == .domain) try engine.tokenizer.cloneDomainTrieAt(target.lexicon) else try engine.tokenizer.cloneUserTrieAt(target.lexicon);
     defer staged.deinit();
     var next_id = engine.next_word_id;
-    var apply_ctx = BinaryEntryApplyContext{ .trie = &staged, .next_id = &next_id };
+    var apply_ctx = BinaryEntryApplyContext{ .allocator = engine.allocator, .trie = &staged, .profile = engine.tokenizer.foldProfileAt(target.lexicon), .next_id = &next_id };
     _ = try walkBinaryEntries(data, layout.entries_offset, layout.entry_count, &apply_ctx, applyBinaryEntry);
-    if (target == .domain) engine.tokenizer.swapDomainTrie(&staged) else engine.tokenizer.swapUserTrie(&staged);
+    if (target.kind == .domain) engine.tokenizer.swapDomainTrieAt(target.lexicon, &staged) else engine.tokenizer.swapUserTrieAt(target.lexicon, &staged);
     engine.next_word_id = next_id;
 }
 
@@ -1244,24 +2153,44 @@ const BinaryDictLayout = struct {
     max_word_id: u32,
     /// POS ID per word ID (index = word_id - 1); empty for NXDICT1 files.
     pos_ids: []const u16 = &.{},
+    /// Fold the keys were written with. NXDICT1/2 predate the field and are
+    /// treated as identity.
+    fold: lang.Fold = .{ .form = .none, .case_fold = false },
 };
 
 const BinaryEntryApplyContext = struct {
+    allocator: std.mem.Allocator,
     trie: *trie_mod.TempTrie,
+    profile: *const lang.Profile,
     next_id: *u32,
 };
 
 fn applyBinaryEntry(ctx: *BinaryEntryApplyContext, word: []const u8, score: f32, pos_id: u16) !void {
-    try ctx.trie.insert(word, try nextWordId(ctx.next_id), score, pos_id);
+    try tokenizer_mod.insertFoldedWord(ctx.allocator, ctx.trie, ctx.profile, word, try nextWordId(ctx.next_id), score, pos_id);
 }
 
 fn parseBinaryDict(data: []const u8) !BinaryDictLayout {
     if (data.len > max_dict_file_bytes or data.len < dict_magic_v4.len + 12) return error.InvalidDictionary;
+    const is_v6 = std.mem.eql(u8, data[0..dict_magic_v6.len], dict_magic_v6);
     const is_v5 = std.mem.eql(u8, data[0..dict_magic_v5.len], dict_magic_v5);
     const is_v4 = std.mem.eql(u8, data[0..dict_magic_v4.len], dict_magic_v4);
-    if (!is_v5 and !is_v4) return error.InvalidDictionary;
+    if (!is_v6 and !is_v5 and !is_v4) return error.InvalidDictionary;
 
     var offset: usize = dict_magic_v4.len;
+    var fold = lang.Fold{ .form = .none, .case_fold = false };
+    if (is_v6) {
+        if (data.len < offset + 2) return error.InvalidDictionary;
+        fold = .{
+            .form = switch (data[offset]) {
+                0 => .none,
+                1 => .nfc,
+                2 => .nfkc,
+                else => return error.InvalidDictionary,
+            },
+            .case_fold = data[offset + 1] != 0,
+        };
+        offset += 2;
+    }
     const code_count = readU32(data, &offset) orelse return error.InvalidDictionary;
     const state_count = readU32(data, &offset) orelse return error.InvalidDictionary;
     const entry_count = readU32(data, &offset) orelse return error.InvalidDictionary;
@@ -1278,7 +2207,7 @@ fn parseBinaryDict(data: []const u8) !BinaryDictLayout {
         fn validate(_: void, _: []const u8, _: f32, _: u16) !void {}
     }.validate);
     var pos_ids: []const u16 = &.{};
-    if (is_v5) {
+    if (is_v5 or is_v6) {
         if (end % 2 == 1) end += 1;
         pos_ids = try sliceAs(u16, data, &end, entry_count);
     }
@@ -1293,6 +2222,7 @@ fn parseBinaryDict(data: []const u8) !BinaryDictLayout {
         .entry_count = entry_count,
         .max_word_id = max_word_id,
         .pos_ids = pos_ids,
+        .fold = fold,
     };
 }
 
@@ -1497,7 +2427,7 @@ test "text dictionary failure does not partially update user trie" {
     try engine.tokenizer.addWord("keep", 1, 10.0, 0);
     engine.next_word_id = 2;
 
-    try std.testing.expectError(error.InvalidDictionary, loadTextDict(engine, "new 2\nbroken nan\n", .user));
+    try std.testing.expectError(error.InvalidDictionary, loadTextDict(engine, "new 2\nbroken nan\n", .{ .kind = .user }));
     try std.testing.expect(try tokenizationHasSource(engine, "keep", .user_dict));
     try std.testing.expect(!try tokenizationHasSource(engine, "new", .user_dict));
     try std.testing.expectEqual(@as(u32, 2), engine.next_word_id);
@@ -1509,7 +2439,7 @@ test "text dictionary rejects overlong lines" {
     const line = try std.testing.allocator.alloc(u8, max_dict_line_bytes + 1);
     defer std.testing.allocator.free(line);
     @memset(line, 'a');
-    try std.testing.expectError(error.InputTooLarge, loadTextDict(engine, line, .user));
+    try std.testing.expectError(error.InputTooLarge, loadTextDict(engine, line, .{ .kind = .user }));
 }
 
 test "dictionary words reject empty and non-finite scores" {
@@ -1532,4 +2462,92 @@ fn tokenizationHasSource(engine: *NxEngine, text: []const u8, source: types.NxSo
     defer edges.deinit(engine.allocator);
     for (edges.items) |edge| if (edge.source == source) return true;
     return false;
+}
+
+test "engines can be created from a JSON profile" {
+    const json =
+        \\{"tag":"xx-Latn","name":"Example","scripts":["latin"],"segmentation":"boundary",
+        \\ "unknown":"run","fold":{"form":"nfkc","case_fold":true}}
+    ;
+    var engine: ?*NxEngine = null;
+    try std.testing.expectEqual(NxStatus.ok, nx_engine_new_from_profile(null, json, json.len, &engine));
+    defer nx_engine_free(engine);
+    try std.testing.expect(engine != null);
+
+    const tag = nx_engine_profile_tag(engine) orelse return error.TestUnexpectedResult;
+    try std.testing.expectEqualStrings("xx-Latn", std.mem.span(tag));
+
+    var edges = try engine.?.tokenizer.tokenize("hello world");
+    defer edges.deinit(engine.?.allocator);
+    try std.testing.expectEqual(@as(usize, 2), edges.items.len);
+
+    // A malformed profile must not produce an engine.
+    const bad_json = "{\"tag\":\"x\",\"scripts\":[]}";
+    var rejected: ?*NxEngine = null;
+    try std.testing.expectEqual(
+        NxStatus.invalid_config,
+        nx_engine_new_from_profile(null, bad_json, bad_json.len, &rejected),
+    );
+    try std.testing.expect(rejected == null);
+}
+
+test "the ABI token keeps its size when the script field fills the padding" {
+    // Adding `script` was only allowed to be an in-place extension: every other
+    // offset has to stay put or every binding breaks its struct mirror.
+    try std.testing.expectEqual(@as(usize, 32), @sizeOf(NxToken));
+    try std.testing.expectEqual(@as(usize, 26), @offsetOf(NxToken, "script"));
+    try std.testing.expectEqual(@as(usize, 28), @offsetOf(NxToken, "score"));
+}
+
+/// Sentence boundaries as byte offsets, reported through a callback.
+///
+/// Sentence splitting needs no dictionary or engine, so this is a free function: it
+/// runs the UAX #29 sentence rules over the text and reports each sentence's
+/// `[start_byte, end_byte)` span in order. UTF-8 validity is checked first; the
+/// callback is not invoked at all for invalid input.
+export fn nx_split_sentences(
+    text: ?[*]const u8,
+    text_len: usize,
+    callback: ?*const fn (u32, u32, ?*anyopaque) callconv(.c) void,
+    user_data: ?*anyopaque,
+) callconv(.c) NxStatus {
+    const bytes = (text orelse return .invalid_config)[0..text_len];
+    const emit = callback orelse return .invalid_config;
+    if (bytes.len == 0) return .ok;
+
+    const cps = unicode.text.decode(allocator, bytes) catch |err| return statusFromError(err);
+    defer allocator.free(cps);
+
+    const spans = unicode.sentence.spans(allocator, cps) catch |err| return statusFromError(err);
+    defer allocator.free(spans);
+
+    // Convert codepoint indices to byte offsets once, then report.
+    var offsets = allocator.alloc(u32, cps.len + 1) catch return .out_of_memory;
+    defer allocator.free(offsets);
+    offsets[0] = 0;
+    for (cps, 0..) |codepoint, index| {
+        var buffer: [4]u8 = undefined;
+        const width = std.unicode.utf8Encode(@intCast(codepoint), &buffer) catch return .invalid_utf8;
+        offsets[index + 1] = offsets[index] + width;
+    }
+    for (spans) |span| emit(offsets[span.start], offsets[span.end], user_data);
+    return .ok;
+}
+
+test "engine profiles are selectable and reported" {
+    var engine: ?*NxEngine = null;
+    try std.testing.expectEqual(NxStatus.ok, nx_engine_new_with_profile(null, "en", &engine));
+    defer nx_engine_free(engine);
+    const tag = nx_engine_profile_tag(engine) orelse return error.TestUnexpectedResult;
+    try std.testing.expectEqualStrings("en", std.mem.span(tag));
+
+    // An unknown tag is a configuration error, not a silent fallback.
+    var rejected: ?*NxEngine = null;
+    try std.testing.expectEqual(NxStatus.invalid_config, nx_engine_new_with_profile(null, "nope", &rejected));
+    try std.testing.expect(rejected == null);
+
+    try std.testing.expect(nx_profile_count() >= 10);
+    const first = nx_profile_tag_at(0) orelse return error.TestUnexpectedResult;
+    try std.testing.expect(std.mem.span(first).len > 0);
+    try std.testing.expect(nx_profile_tag_at(nx_profile_count()) == null);
 }

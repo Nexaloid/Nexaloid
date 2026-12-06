@@ -267,7 +267,7 @@ fn utf8Codepoints(allocator: std.mem.Allocator, text: []const u8) ![]u32 {
     errdefer out.deinit(allocator);
     var i: usize = 0;
     while (i < text.len) {
-        const cp, _ = utf8_scanner.nextCodepoint(text, &i) catch return error.InvalidRules;
+        const cp = (utf8_scanner.nextCodepoint(text, &i) catch return error.InvalidRules).codepoint;
         try out.append(allocator, cp);
         if (out.items.len > max_rule_len) return error.InvalidRules;
     }

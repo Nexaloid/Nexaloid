@@ -3,6 +3,12 @@
 //! Index 0 means "unknown". The order is part of the dictionary ABI: NXDICT
 //! files store `pos_id` and every binding resolves it through `nx_pos_tag_name`,
 //! so entries must only be appended, never reordered.
+//!
+//! Two namespaces share one id space. The historical PKU/ICTCLAS tags come first
+//! (`n`, `nr`, `v`, ...), then the Universal Dependencies UPOS tags (`NOUN`,
+//! `VERB`, ...). A dictionary names its tags directly, so a lexicon built for
+//! another language simply stores UPOS ids and `nx_pos_tag_name` resolves them
+//! without any engine context.
 
 const std = @import("std");
 
@@ -65,7 +71,29 @@ pub const tags = [_][:0]const u8{
     "y", // modal particle
     "z", // status word
     "zg", // status morpheme
+    // ---- Universal Dependencies UPOS block (append-only) ----
+    "ADJ", // adjective
+    "ADP", // adposition
+    "ADV", // adverb
+    "AUX", // auxiliary
+    "CCONJ", // coordinating conjunction
+    "DET", // determiner
+    "INTJ", // interjection
+    "NOUN", // noun
+    "NUM", // numeral
+    "PART", // particle
+    "PRON", // pronoun
+    "PROPN", // proper noun
+    "PUNCT", // punctuation
+    "SCONJ", // subordinating conjunction
+    "SYM", // symbol
+    "VERB", // verb
+    "X", // other
 };
+
+/// First id of the UPOS block; ids at or above this belong to Universal
+/// Dependencies rather than the historical PKU set. `zg` is the last PKU tag at 57.
+pub const upos_base: u16 = 58;
 
 /// Return the stable ID for a dictionary tag, or 0 when it is not known.
 pub fn idOf(tag: []const u8) u16 {
@@ -82,6 +110,11 @@ pub fn nameOf(pos_id: u16) ?[*:0]const u8 {
     return tags[pos_id].ptr;
 }
 
+/// Whether `pos_id` belongs to the Universal Dependencies namespace.
+pub fn isUpos(pos_id: u16) bool {
+    return pos_id >= upos_base and pos_id < tags.len;
+}
+
 test "pos tag ids round trip" {
     try std.testing.expectEqual(@as(u16, 0), idOf(""));
     try std.testing.expectEqual(@as(u16, 0), idOf("does-not-exist"));
@@ -91,4 +124,14 @@ test "pos tag ids round trip" {
     try std.testing.expectEqualStrings("ns", std.mem.span(name));
     try std.testing.expect(nameOf(0) == null);
     try std.testing.expect(nameOf(tags.len + 1) == null);
+
+    // UPOS tags share the id space, above the PKU block.
+    const noun = idOf("NOUN");
+    try std.testing.expect(noun >= upos_base);
+    try std.testing.expect(isUpos(noun));
+    try std.testing.expectEqualStrings("NOUN", std.mem.span(nameOf(noun).?));
+    try std.testing.expectEqualStrings("VERB", std.mem.span(nameOf(idOf("VERB")).?));
+    // The PKU ids are untouched by the appended block.
+    try std.testing.expect(!isUpos(idOf("n")));
+    try std.testing.expect(isUpos(idOf("X")));
 }
