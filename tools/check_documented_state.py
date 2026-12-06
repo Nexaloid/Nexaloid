@@ -36,10 +36,10 @@ def main() -> int:
     bigrams = list((ROOT / "data").rglob("*.nxbigram"))
     check(not bigrams, "no bigram matrix ships in data/", problems)
 
-    # "`data/dict/nexaloid.nxdict` is NXDICT3"
+    # "`data/dict/nexaloid.nxdict` is NXDICT4"
     dictionary = ROOT / "data" / "dict" / "nexaloid.nxdict"
     magic = dictionary.read_bytes()[:8] if dictionary.is_file() else b""
-    check(magic == b"NXDICT3\x00", f"the compiled dictionary is NXDICT3 ({magic!r})", problems)
+    check(magic == b"NXDICT4\x00", f"the compiled dictionary is NXDICT4 ({magic!r})", problems)
 
     # "Finance ships bundle 2026.12.05 ... ABI-4 providers"
     if not (WORKSPACE / "NexaloidFinance").is_dir():

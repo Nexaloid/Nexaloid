@@ -2395,6 +2395,61 @@ def check_every_profile_nests_its_modes() -> None:
             tokenizer.close()
 
 
+def check_dictionary_tables_are_aligned() -> None:
+    """Every table in the shipped dictionary starts on an eight-byte boundary.
+
+    The header ends at byte 22, and for a long time the first table began exactly there. x86 reads an
+    unaligned word without complaint, so nothing noticed until the ARMv7 CI job died with SIGBUS and
+    `si_code=1` — a bus error with an alignment cause, at an address inside the mapped dictionary. A
+    reader that casts those bytes to `u32` is undefined behaviour even where it appears to work, so
+    this walks the layout and asserts the offsets the loader will actually use.
+    """
+    import struct
+
+    dictionary = ROOT / "data" / "dict" / "nexaloid.nxdict"
+    assert dictionary.is_file(), f"{dictionary} is missing"
+    data = dictionary.read_bytes()
+    assert data[:8] == b"NXDICT4\x00", f"the dictionary is not NXDICT4 ({data[:8]!r})"
+
+    offset = 8
+    fold_form, case_fold = data[offset], data[offset + 1]
+    assert fold_form in (0, 1, 2), fold_form
+    assert case_fold in (0, 1), case_fold
+    offset += 2
+    code_count, state_count, entry_count = struct.unpack_from("<III", data, offset)
+    offset += 12
+
+    def align(value: int) -> int:
+        return (value + 7) // 8 * 8
+
+    tables = {}
+    offset = align(offset)
+    tables["codepoints"] = offset
+    offset += 4 * code_count
+    offset = align(offset)
+    tables["base"] = offset
+    offset += 4 * state_count
+    offset = align(offset)
+    tables["check"] = offset
+    offset += 4 * state_count
+    offset = align(offset)
+    tables["nodes"] = offset
+    offset += 8 * state_count
+    offset = align(offset)
+    tables["entries"] = offset
+
+    cursor = offset
+    for _ in range(entry_count):
+        length = struct.unpack_from("<H", data, cursor)[0]
+        cursor += 8 + length
+    tables["pos_ids"] = align(cursor)
+    end = tables["pos_ids"] + 2 * entry_count
+
+    for name, start in tables.items():
+        assert start % 8 == 0, f"the {name} table starts at {start}, which is not eight-byte aligned"
+    assert end == len(data), f"the layout ends at {end} but the file is {len(data)} bytes"
+
+
 def check_pathological_input_stays_bounded() -> None:
     """Shapes that could blow up a lattice stay linear, and clusters stay whole.
 
@@ -3357,6 +3412,7 @@ CHECKS = [
     check_matrix_and_score_arguments_are_bounded,
     check_pathological_input_stays_bounded,
     check_every_profile_tiles_its_corpus,
+    check_dictionary_tables_are_aligned,
     check_every_profile_nests_its_modes,
     check_every_profile_agrees_across_paths,
     check_scripts_without_a_profile_still_segment,

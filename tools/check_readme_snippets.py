@@ -137,8 +137,8 @@ def check_go(binding: str, code: str, work: Path) -> str | None:
     module.mkdir(parents=True, exist_ok=True)
     (module / "go.mod").write_text(
         "module example.com/readme\n\ngo 1.22\n\n"
-        "require github.com/nexaloid/nexaloid-go v0.0.0\n\n"
-        f"replace github.com/nexaloid/nexaloid-go => {ROOT / 'bindings' / 'go'}\n",
+        "require github.com/Nexaloid/Nexaloid/bindings/go v0.0.0\n\n"
+        f"replace github.com/Nexaloid/Nexaloid/bindings/go => {ROOT / 'bindings' / 'go'}\n",
         encoding="utf-8",
     )
     (module / "main.go").write_text(code, encoding="utf-8")

@@ -11,7 +11,7 @@ from collections import deque
 from pathlib import Path
 
 
-MAGIC = b"NXDICT3\0"
+MAGIC = b"NXDICT4\0"
 # Legacy magics the runtime still reads: v1/v2 declare no fold (identity keys).
 LEGACY_MAGIC_V1 = b"NXDICT1\0"
 LEGACY_MAGIC_V2 = b"NXDICT2\0"
@@ -237,19 +237,31 @@ def build(in_path: Path, out_path: Path, fold_form: str = DEFAULT_FOLD, casefold
             # differently from the profile loading it.
             f.write(struct.pack("<BB", FOLD_FORMS[fold_form], 1 if casefold else 0))
             f.write(struct.pack("<III", len(codepoints), len(base), len(entries)))
+
+            # Every table starts on an eight-byte boundary. The header ends at byte 22, which left
+            # the first table two bytes off; x86 tolerates an unaligned load and ARMv7 raises
+            # SIGBUS, which is how this was found. Aligning every table also covers element types
+            # that need more than four bytes.
+            def pad_to(eight: int = 8) -> None:
+                f.write(b"\x00" * (-f.tell() % eight))
+
+            pad_to()
             for cp in codepoints:
                 f.write(struct.pack("<I", cp))
+            pad_to()
             for item in base:
                 f.write(struct.pack("<I", item))
+            pad_to()
             for item in check:
                 f.write(struct.pack("<I", item))
+            pad_to()
             for word_id, score in meta:
                 f.write(struct.pack("<If", word_id, score))
+            pad_to()
             for data, pos_id, score in entries:
                 f.write(struct.pack("<HHf", len(data), pos_id, score))
                 f.write(data)
-            if f.tell() % 2 == 1:
-                f.write(b"\x00")
+            pad_to()
             for _, pos_id, _ in entries:
                 f.write(struct.pack("<H", pos_id))
             f.flush()

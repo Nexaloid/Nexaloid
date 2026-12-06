@@ -518,7 +518,7 @@ pub const builtin = [_]Profile{
         .name = "Simplified Chinese",
         .scripts = &han,
         .segmentation = .lattice,
-        // Folded with NFKC + case folding. The shipped NXDICT3 dictionary declares
+        // Folded with NFKC + case folding. The shipped NXDICT4 dictionary declares
         // the same fold and the loader rejects a mismatch, so these two must move
         // together.
         .fold = .{ .form = .nfkc, .case_fold = true },

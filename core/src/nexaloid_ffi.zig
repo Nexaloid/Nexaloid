@@ -33,6 +33,9 @@ const dict_magic_v5 = "NXDICT2\x00";
 /// v3 adds the fold the keys were written with, so a mismatched profile can be
 /// rejected instead of silently failing to match.
 const dict_magic_v6 = "NXDICT3\x00";
+/// v4 pads the header to a word so every table after it is aligned. v3 put the first table at
+/// byte 22, which x86 reads happily and ARMv7 faults on.
+const dict_magic_v7 = "NXDICT4\x00";
 const runtime_version = "2.4.0";
 
 const NxStatus = enum(c_int) {
@@ -376,7 +379,7 @@ export fn nx_load_lexicon_dict(
 /// connection matrix it names.
 ///
 /// The pack must declare a tag this build ships a profile for; its dictionary must
-/// have been folded with that profile's fold (NXDICT3 declares it, and the loader
+/// have been folded with that profile's fold (NXDICT4 declares it, and the loader
 /// rejects a mismatch). Everything a pack installs is script-scoped, so a Chinese
 /// engine can load an English pack without losing Chinese segmentation.
 export fn nx_load_language_pack(
@@ -2035,11 +2038,41 @@ fn loadMappedDat(engine: *NxEngine, path: [*:0]const u8) !bool {
     return true;
 }
 
+const TableLayout = struct {
+    /// Whether the file pads every table to eight bytes (v4) or packs them (v1-v3).
+    aligned: bool,
+
+    /// The offset a table starts at, after whatever padding the writer inserted.
+    fn start(self: TableLayout, data: []const u8, offset: usize) usize {
+        if (!self.aligned) return offset;
+        const aligned_offset = std.mem.alignForward(usize, offset, 8);
+        return @min(aligned_offset, data.len);
+    }
+
+    fn next(
+        self: TableLayout,
+        comptime T: type,
+        data: []const u8,
+        offset: *usize,
+        count: u32,
+    ) ![]const T {
+        offset.* = self.start(data, offset.*);
+        return sliceAs(T, data, offset, count);
+    }
+};
+
 fn sliceAs(comptime T: type, data: []const u8, offset: *usize, count: u32) ![]const T {
     const byte_len = std.math.mul(usize, @as(usize, count), @sizeOf(T)) catch return error.InvalidDictionary;
     const end = std.math.add(usize, offset.*, byte_len) catch return error.InvalidDictionary;
     if (end > data.len) return error.InvalidDictionary;
-    const aligned: []align(@alignOf(T)) const u8 = @alignCast(data[offset.*..end]);
+    const bytes = data[offset.*..end];
+    if (@intFromPtr(bytes.ptr) % @alignOf(T) != 0) {
+        // A dictionary laid out for another alignment. Reading it through an aligned slice is
+        // undefined behaviour and faults on targets that trap unaligned loads, so refuse it and
+        // let the caller fall back to the text form.
+        return error.InvalidDictionary;
+    }
+    const aligned: []align(@alignOf(T)) const u8 = @alignCast(bytes);
     const out = std.mem.bytesAsSlice(T, aligned);
     offset.* = end;
     return out;
@@ -2053,7 +2086,8 @@ fn isBinaryDict(path: [*:0]const u8) !bool {
     return n == header.len and
         (std.mem.eql(u8, &header, dict_magic_v4) or
             std.mem.eql(u8, &header, dict_magic_v5) or
-            std.mem.eql(u8, &header, dict_magic_v6));
+            std.mem.eql(u8, &header, dict_magic_v6) or
+            std.mem.eql(u8, &header, dict_magic_v7));
 }
 
 fn loadTextDictFile(engine: *NxEngine, path: [*:0]const u8, target: DictTarget) !void {
@@ -2171,14 +2205,15 @@ fn applyBinaryEntry(ctx: *BinaryEntryApplyContext, word: []const u8, score: f32,
 
 fn parseBinaryDict(data: []const u8) !BinaryDictLayout {
     if (data.len > max_dict_file_bytes or data.len < dict_magic_v4.len + 12) return error.InvalidDictionary;
+    const is_v7 = std.mem.eql(u8, data[0..dict_magic_v7.len], dict_magic_v7);
     const is_v6 = std.mem.eql(u8, data[0..dict_magic_v6.len], dict_magic_v6);
     const is_v5 = std.mem.eql(u8, data[0..dict_magic_v5.len], dict_magic_v5);
     const is_v4 = std.mem.eql(u8, data[0..dict_magic_v4.len], dict_magic_v4);
-    if (!is_v6 and !is_v5 and !is_v4) return error.InvalidDictionary;
+    if (!is_v7 and !is_v6 and !is_v5 and !is_v4) return error.InvalidDictionary;
 
     var offset: usize = dict_magic_v4.len;
     var fold = lang.Fold{ .form = .none, .case_fold = false };
-    if (is_v6) {
+    if (is_v7 or is_v6) {
         if (data.len < offset + 2) return error.InvalidDictionary;
         fold = .{
             .form = switch (data[offset]) {
@@ -2198,17 +2233,26 @@ fn parseBinaryDict(data: []const u8) !BinaryDictLayout {
         return error.InputTooLarge;
     }
 
-    const codepoints = try sliceAs(u32, data, &offset, code_count);
-    const base = try sliceAs(u32, data, &offset, state_count);
-    const check = try sliceAs(u32, data, &offset, state_count);
-    const nodes = try sliceAs(tokenizer_mod.Tokenizer.DatNode, data, &offset, state_count);
+    // v4 places every table on an eight-byte boundary. v1-v3 laid the first one at byte 22 and the
+    // rest wherever the previous table ended, which is readable on x86 and a SIGBUS on ARMv7.
+    const tables = TableLayout{ .aligned = is_v7 };
+
+    const codepoints = try tables.next(u32, data, &offset, code_count);
+    const base = try tables.next(u32, data, &offset, state_count);
+    const check = try tables.next(u32, data, &offset, state_count);
+    const nodes = try tables.next(tokenizer_mod.Tokenizer.DatNode, data, &offset, state_count);
     const max_word_id = try validateDat(codepoints, base, check, nodes, entry_count);
+    offset = tables.start(data, offset);
     var end = try walkBinaryEntries(data, offset, entry_count, {}, struct {
         fn validate(_: void, _: []const u8, _: f32, _: u16) !void {}
     }.validate);
     var pos_ids: []const u16 = &.{};
-    if (is_v5 or is_v6) {
-        if (end % 2 == 1) end += 1;
+    if (is_v5 or is_v6 or is_v7) {
+        if (is_v7) {
+            end = tables.start(data, end);
+        } else if (end % 2 == 1) {
+            end += 1;
+        }
         pos_ids = try sliceAs(u16, data, &end, entry_count);
     }
     if (end != data.len) return error.InvalidDictionary;

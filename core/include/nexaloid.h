@@ -302,7 +302,7 @@ const char *nx_engine_profile_tag_at(NxEngine *engine, uint32_t index);
       "bigram":"connection.f32", "bigram_rows":N, "bigram_cols":M}
 
    The tag must resolve to a profile compiled into this build; the pack's lexicon
-   must have been folded with that profile's fold (NXDICT3 declares it, and a
+   must have been folded with that profile's fold (NXDICT4 declares it, and a
    mismatch is rejected). The lexicon is installed script-scoped, so loading an
    English pack into a Chinese engine does not disturb Chinese segmentation. A
    `bigram` file is raw little-endian float32, row-major, `rows * cols` values, and

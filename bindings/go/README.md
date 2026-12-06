@@ -5,7 +5,7 @@ Go bindings for the Nexaloid Chinese tokenizer.
 ## Install
 
 ```bash
-go get github.com/nexaloid/nexaloid-go/nexaloid
+go get github.com/Nexaloid/Nexaloid/bindings/go/nexaloid
 ```
 
 ## Usage
@@ -17,7 +17,7 @@ import (
 	"fmt"
 	"log"
 
-	"github.com/nexaloid/nexaloid-go/nexaloid"
+	"github.com/Nexaloid/Nexaloid/bindings/go/nexaloid"
 )
 
 func main() {

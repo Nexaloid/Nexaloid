@@ -145,6 +145,11 @@ cp -r bindings/node/data /tmp/nexaloid-{run}-run/bindings/node/ 2>/dev/null || t
 # The tests load the HMM provider from `prebuilds/<platform>/`, so the copy needs it.
 cp -r bindings/node/prebuilds /tmp/nexaloid-{run}-run/bindings/node/ 2>/dev/null || true
 cp -r data/testdata /tmp/nexaloid-{run}-run/data/ 2>/dev/null || true
+# The dictionary too: the wrapper resolves it from the checkout's layout, and the run tree
+# mirrors that layout. Without it the constructor fails with `invalid config`, which says
+# nothing about the cause.
+mkdir -p /tmp/nexaloid-{run}-run/data/dict
+cp data/dict/nexaloid.nxdict data/dict/nexaloid.tsv /tmp/nexaloid-{run}-run/data/dict/ 2>/dev/null || true
 cp /tmp/nexaloid-{run}_node.so /tmp/nexaloid-{run}-run/bindings/node/build/Release/nexaloid_node.node
 export LD_LIBRARY_PATH={libdir}:$LD_LIBRARY_PATH
 cd /tmp/nexaloid-{run}-run/bindings/node
@@ -175,8 +180,13 @@ def wsl_path(path: Path) -> str:
 
 
 def dictionary_library_dir() -> Path:
-    """Where this check put the Linux core library."""
-    return ROOT / ".work" / "posix" / "lib"
+    """Where this run put the Linux core library.
+
+    It followed the build prefix when that became per-run (`posix-<pid>`); pointing at the old fixed
+    path linked the Go suite against a library from a previous run, which failed with a status that
+    named nothing useful.
+    """
+    return ROOT / ".work" / f"posix-{RUN_ID}" / "lib"
 
 
 def main() -> int:
