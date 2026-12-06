@@ -52,8 +52,24 @@ def python_version(version: str) -> str:
 def replace(path: str, pattern: str, value: str) -> None:
     file = ROOT / path
     text = file.read_text(encoding="utf-8")
-    text = re.sub(pattern, value, text)
-    file.write_text(text, encoding="utf-8")
+    updated, count = re.subn(pattern, value, text)
+    if count == 0:
+        # Silently rewriting nothing is how a release goes out with the old version in it.
+        raise SystemExit(f"{path}: {pattern!r} matched nothing")
+    file.write_text(updated, encoding="utf-8")
+
+
+def compatibility_range(version: str) -> str:
+    """The range a binding accepts when it ships against this core.
+
+    A release build must always accept its own core: every binding refuses to open a native library
+    outside its declared range, so leaving the range at `>=2.0,<3` while the core moves to a
+    date-based version makes the shipped package reject the library it was built with.
+    """
+    major = version.split(".", 1)[0]
+    if not major.isdigit():
+        raise SystemExit(f"cannot derive a compatibility range from {version!r}")
+    return f">={major}.0,<{int(major) + 1}"
 
 
 def set_core(version: str) -> None:
@@ -61,6 +77,24 @@ def set_core(version: str) -> None:
         "core/src/nexaloid_ffi.zig",
         r'const runtime_version = "[^"]+";',
         f'const runtime_version = "{version}";',
+    )
+
+    # The three bindings that declare a range in code; Go and C++ ask the library instead.
+    supported = compatibility_range(version)
+    replace(
+        "bindings/python/src/nexaloid/tokenizer.py",
+        r'SUPPORTED_CORE = "[^"]+"',
+        f'SUPPORTED_CORE = "{supported}"',
+    )
+    replace(
+        "bindings/node/index.js",
+        r'const SUPPORTED_CORE = "[^"]+";',
+        f'const SUPPORTED_CORE = "{supported}";',
+    )
+    replace(
+        "bindings/rust/nexaloid/src/lib.rs",
+        r'pub const SUPPORTED_CORE: &str = "[^"]+";',
+        f'pub const SUPPORTED_CORE: &str = "{supported}";',
     )
     for manifest in (ROOT / "bindings/rust").glob("nexaloid-sys-*/*.toml"):
         rel = manifest.relative_to(ROOT).as_posix()
