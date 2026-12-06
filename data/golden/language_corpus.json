@@ -1,0 +1,104 @@
+{
+  "_comment": [
+    "Golden corpus: several sentences per language, chosen to exercise different phenomena.",
+    "Each language gets: a plain sentence, one with digits/units or symbols, one with",
+    "punctuation or a quotation, and where the script allows it a mixed-script line.",
+    "These strings are frozen. Adding a sentence is fine; editing one changes the baseline,",
+    "which is exactly the review signal tools/check_language_golden.py exists to produce."
+  ],
+  "zh-Hans": [
+    "南京市长江大桥全长约六千七百米。",
+    "2023 年第 4 季度营收增长 12.5%，达到 3.2 亿元。",
+    "他说：“这个方案可行。”然后就离开了。",
+    "iPhone 15 Pro 在中国市场的销量很好。"
+  ],
+  "zh-Hant": [
+    "臺北市的捷運系統每天運送大量通勤旅客。",
+    "2023 年第 4 季營收成長 12.5%，達到 3.2 億元。",
+    "他說：「這個方案可行。」然後就離開了。"
+  ],
+  "ja": [
+    "東京都は日本の首都であり、世界有数の大都市です。",
+    "2023年の売上は前年比12.5%増の3.2億円でした。",
+    "彼は「この案は実行可能だ」と言った。",
+    "コーヒーを飲みながら、メールをチェックする。"
+  ],
+  "ko": [
+    "한국어는 교착어로서 조사와 어미가 발달한 언어입니다.",
+    "2023년 4분기 매출은 전년 대비 12.5% 증가한 32억 원이었다.",
+    "그는 \"이 방안은 실행 가능하다\"고 말했다."
+  ],
+  "th": [
+    "กรุงเทพมหานครเป็นเมืองหลวงของประเทศไทย",
+    "ปี 2566 รายได้เพิ่มขึ้น 12.5% เป็น 320 ล้านบาท",
+    "เขากล่าวว่า \"แผนนี้เป็นไปได้\""
+  ],
+  "km": [
+    "ភាសាខ្មែរគឺជាភាសាផ្លូវការរបស់ប្រទេសកម្ពុជា",
+    "ឆ្នាំ 2023 ចំណូលបានកើនឡើង 12.5%"
+  ],
+  "lo": [
+    "ພາສາລາວເປັນພາສາທາງການຂອງປະເທດລາວ",
+    "ປີ 2023 ລາຍໄດ້ເພີ່ມຂຶ້ນ 12.5%"
+  ],
+  "my": [
+    "မြန်မာဘာသာသည် မြန်မာနိုင်ငံ၏ ရုံးသုံးဘာသာစကား ဖြစ်သည်",
+    "၂၀၂၃ ခုနှစ်တွင် ဝင်ငွေ ၁၂.၅ ရာခိုင်နှုန်း တိုးလာသည်"
+  ],
+  "en": [
+    "The quick brown fox jumps over the lazy dog.",
+    "Revenue grew 12.5% in Q4 2023, reaching $320 million.",
+    "She said, \"this approach is feasible,\" and then left.",
+    "It doesn't cost $3.99 — it's free."
+  ],
+  "de": [
+    "Die Straße ist größer als die Gasse.",
+    "Der Umsatz stieg im 4. Quartal 2023 um 12,5 % auf 320 Mio. Euro.",
+    "Er sagte: „Dieser Ansatz ist machbar.“"
+  ],
+  "fr": [
+    "L'élève a déjà fini son exercice.",
+    "Le chiffre d'affaires a augmenté de 12,5 % au 4e trimestre 2023.",
+    "Elle a dit : « Cette approche est faisable. »"
+  ],
+  "es": [
+    "El niño comió piña y jalapeño.",
+    "Los ingresos crecieron un 12,5 % en el cuarto trimestre de 2023.",
+    "¿Dónde está la biblioteca? ¡No lo sé!"
+  ],
+  "vi": [
+    "Tiếng Việt có sáu thanh điệu khác nhau.",
+    "Doanh thu tăng 12,5% trong quý 4 năm 2023.",
+    "Ông ấy nói: \"Phương án này khả thi.\""
+  ],
+  "tr": [
+    "Türkçe'de İstanbul'un nüfusu çok yüksektir.",
+    "2023'ün 4. çeyreğinde gelir %12,5 artarak 320 milyon TL oldu.",
+    "Bu yaklaşım uygulanabilir mi?"
+  ],
+  "ru": [
+    "Москва — столица России, крупнейший город страны.",
+    "Выручка выросла на 12,5% в IV квартале 2023 года.",
+    "Он сказал: «Этот подход осуществим»."
+  ],
+  "el": [
+    "Η Αθήνα είναι η πρωτεύουσα της Ελλάδας.",
+    "Τα έσοδα αυξήθηκαν κατά 12,5% το 2023.",
+    "Είπε: «Αυτή η προσέγγιση είναι εφικτή»."
+  ],
+  "ar": [
+    "القاهرة هي عاصمة مصر وأكبر مدنها.",
+    "ارتفعت الإيرادات بنسبة 12.5% في الربع الرابع من عام 2023.",
+    "قال: «هذا النهج قابل للتنفيذ»."
+  ],
+  "he": [
+    "ירושלים היא עיר הבירה של ישראל.",
+    "ההכנסות עלו ב-12.5% ברבעון הרביעי של 2023.",
+    "הוא אמר: \"הגישה הזו ישימה\"."
+  ],
+  "hi": [
+    "नई दिल्ली भारत की राजधानी है।",
+    "2023 की चौथी तिमाही में राजस्व 12.5% बढ़ा।",
+    "उसने कहा: \"यह दृष्टिकोण व्यावहारिक है।\""
+  ]
+}

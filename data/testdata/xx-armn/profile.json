@@ -1,0 +1,19 @@
+{
+  "tag": "xx-Armn",
+  "name": "Example Armenian",
+  "scripts": [
+    "armenian"
+  ],
+  "segmentation": "boundary",
+  "fold": {
+    "form": "nfkc",
+    "case_fold": true
+  },
+  "unknown": "run",
+  "run_boundary": "class",
+  "ngrams": {
+    "enabled": false,
+    "min": 2,
+    "max": 3
+  }
+}
