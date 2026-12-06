@@ -1,0 +1,16 @@
+name: Set up the dictionary
+description: Compile the derived dictionary that the tests load.
+
+runs:
+  using: composite
+  steps:
+    - name: Compile the derived dictionary
+      shell: bash
+      run: |
+        # 78 MB, derived and deterministic, so it is not in source control. The tests that pass its
+        # path explicitly fail without it, and those are the ones a fresh clone cannot run.
+        #
+        # Runs before some jobs set up their Python, so pick whichever interpreter exists.
+        PY=python3
+        command -v python3 >/dev/null 2>&1 || PY=python
+        "$PY" tools/nxdict_builder.py data/dict/nexaloid.tsv data/dict/nexaloid.nxdict
