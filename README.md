@@ -728,3 +728,16 @@ Each SDK contains headers, the platform native library, examples, and `data/dict
 | riscv64 |
 
 Python and npm packages cover only the platforms that their pipelines actually build and test. Rust uses more granular target-specific native crates, such as `nexaloid-sys-linux-x64`, to stay within crates.io package size limits.
+
+---
+
+## Documentation
+
+- **[Wiki](https://github.com/Nexaloid/Nexaloid/wiki)** — getting started, the language matrix, mode
+  semantics, the dictionary formats, the release process and troubleshooting.
+- **[Releases](https://github.com/Nexaloid/Nexaloid/releases)** — SDK archives, and the evidence each
+  release was built from.
+- **[Verified Behaviour](https://github.com/Nexaloid/Nexaloid/wiki/Verified-Behaviour)** — what the
+  project asserts before it publishes, including the gate contract it holds itself to.
+- **`wiki/`** — the source of the wiki pages, versioned with the code, so a documentation change is a
+  reviewable diff.

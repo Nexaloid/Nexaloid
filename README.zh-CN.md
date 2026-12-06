@@ -661,6 +661,6 @@ Python 和 npm 包仅覆盖其 pipeline 中实际构建并测试的平台。Rust
 ## 文档
 
 - **[Wiki](https://github.com/Nexaloid/Nexaloid/wiki)** —— 快速上手、语言矩阵、模式语义、词典格式与发布流程。
-- **`multilingual_guide.md`** —— 带可运行示例的长篇指南。
 - **[Releases](https://github.com/Nexaloid/Nexaloid/releases)** —— SDK 归档，以及每个版本所依据的验证证据。
-- **`AGENTS.md`** —— 本项目对自己施加的门禁契约：检查必须能失败、不得修改它所观察的对象、必须说清原因、且必须能在同一时刻被跑两遍。
+- **[已验证行为](https://github.com/Nexaloid/Nexaloid/wiki/Verified-Behaviour)** —— 发布前断言的一切，含本项目对自己施加的门禁契约。
+- **`wiki/`** —— wiki 页面的源文件，与代码一同版本化，因此文档改动是可评审的 diff。
