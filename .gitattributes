@@ -1,0 +1,7 @@
+# Byte-exact fixtures: a pack records sha256 over these files, and line-ending conversion
+# silently changes what a checkout contains.
+data/testdata/** -text
+*.nxdict -text
+*.nxhmm -text
+*.nxbmes -text
+*.nxbigram -text
