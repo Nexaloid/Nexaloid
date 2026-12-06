@@ -59,8 +59,12 @@ jobs:
       - name: Build native library
         run: zig build -Doptimize=ReleaseFast -Dcpu=baseline
         working-directory: core
+      - name: Compile the derived dictionary
+        # The compiled dictionary is 78 MB and derived, so it is not in source control; the
+        # checks that pass its path explicitly need it built first.
+        run: python tools/nxdict_builder.py data/dict/nexaloid.tsv data/dict/nexaloid.nxdict
       - name: Run regression checks
-              - name: Compile the derived dictionary\n        run: python tools/nxdict_builder.py data/dict/nexaloid.tsv data/dict/nexaloid.nxdict\n      run: python tools/regression_checks.py
+        run: python tools/regression_checks.py
       - name: Run plugin integration checks
         run: python tools/plugin_integration_checks.py
 
