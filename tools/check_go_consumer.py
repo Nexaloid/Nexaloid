@@ -28,7 +28,7 @@ import (
     "fmt"
     "strings"
 
-    nexaloid "github.com/nexaloid/nexaloid-go/nexaloid"
+    nexaloid "github.com/Nexaloid/Nexaloid/bindings/go/nexaloid"
 )
 
 func main() {
@@ -78,8 +78,8 @@ def main() -> int:
     consumer.mkdir()
     (consumer / "go.mod").write_text(
         "module example.com/consumer\n\ngo 1.22\n\n"
-        "require github.com/nexaloid/nexaloid-go v0.0.0\n\n"
-        "replace github.com/nexaloid/nexaloid-go => ../nexaloid-go\n",
+        "require github.com/Nexaloid/Nexaloid/bindings/go v0.0.0\n\n"
+        "replace github.com/Nexaloid/Nexaloid/bindings/go => ../nexaloid-go\n",
         encoding="utf-8",
     )
     # No dictionary path is handed over: the module must carry its own, or the check is pointless.
