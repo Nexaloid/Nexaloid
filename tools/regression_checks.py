@@ -63,6 +63,16 @@ def assert_token_coverage(text: str, tokens) -> None:
         raise AssertionError(f"uncovered tail: {raw[cursor:]!r}")
 
 
+class Skipped(Exception):
+    """The check cannot run here, and says what is missing.
+
+    A skip is printed and not counted, which is the difference between "this environment lacks the
+    artefact" and "the gate passed". CI runs a fresh clone with no staged natives and no sibling
+    domain repositories, so the gates that need them are skipped there and enforced on a machine that
+    has them.
+    """
+
+
 def check_python_close_guard() -> None:
     tokenizer = Tokenizer()
     tokenizer.close()
@@ -573,6 +583,11 @@ def check_language_coverage_doc() -> None:
 
 def check_bindings() -> None:
     """Every language binding builds and runs against this core."""
+    if not (ROOT / "bindings" / "python" / "src" / "nexaloid" / "native").is_dir():
+        raise Skipped("no staged natives; run tools/stage_python_natives.py here")
+    if not (ROOT.parent / "NexaloidFinance").is_dir():
+        raise Skipped("the domain repositories are not checked out beside this one")
+
     from check_bindings import main as bindings_main
 
     assert bindings_main() == 0
@@ -745,14 +760,21 @@ def main() -> int:
         check_language_golden,
     ]
     failed = 0
+    skipped = 0
     for check in checks:
         try:
             check()
             print(f"PASS {check.__name__}")
+        except Skipped as exc:
+            skipped += 1
+            print(f"SKIP {check.__name__}: {exc}")
         except Exception as exc:
             failed += 1
             print(f"FAIL {check.__name__}: {exc!r}")
-    print(f"{len(checks) - failed}/{len(checks)} regression checks passed")
+    print(
+        f"{len(checks) - failed - skipped}/{len(checks) - skipped} regression checks passed"
+        + (f", {skipped} skipped" if skipped else "")
+    )
     return 1 if failed else 0
 
 
