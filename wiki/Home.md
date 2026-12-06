@@ -31,3 +31,9 @@ candidates the lexicon does not know.
 ## Current release
 
 **2026.1202.9** — see [Releases](Releases) for what changed and how it was verified.
+
+## Editing these pages
+
+The pages here are generated from `wiki/` in the [repository](https://github.com/Nexaloid/Nexaloid).
+Edit them there: the sync workflow overwrites the wiki on every change under that directory, so an edit
+made in the web interface would be lost on the next publish.
