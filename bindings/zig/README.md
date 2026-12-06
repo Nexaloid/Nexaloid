@@ -6,18 +6,25 @@ Minimal Zig wrapper over the stable C ABI. Rule JSON is still parsed by core.
 const std = @import("std");
 const nx = @import("nexaloid");
 
-var tokenizer = try nx.Tokenizer.init("data/dict/nexaloid.tsv");
-defer tokenizer.deinit();
+// A complete program, not a fragment: the previous version put `try` and `defer` at file scope,
+// which does not compile and leaves a reader copying it with a confusing parser error.
+pub fn main() !void {
+    const allocator = std.heap.page_allocator;
 
-try tokenizer.loadRulesJson(
-    \\{"version":1,"rules":[{"name":"stock","kind":"prefixed_number","prefixes":["SH"],"digits":{"min":6,"max":6},"score":80}]}
-);
+    // `init` takes a NUL-terminated path, which is what the C ABI reads.
+    var tokenizer = try nx.Tokenizer.init("data/dict/nexaloid.tsv");
+    defer tokenizer.deinit();
 
-var tokens = try tokenizer.tokenize(std.heap.page_allocator, "买SH600519", .accurate);
-defer tokens.deinit(std.heap.page_allocator);
+    try tokenizer.loadRulesJson(
+        \\{"version":1,"rules":[{"name":"stock","kind":"prefixed_number","prefixes":["SH"],"digits":{"min":6,"max":6},"score":80}]}
+    );
 
-for (tokens.items) |token| {
-    std.debug.print("{s} source={s} flags={}\n", .{ token.text, token.source.name(), token.flags });
+    var tokens = try tokenizer.tokenize(allocator, "买SH600519", .accurate);
+    defer tokens.deinit(allocator);
+
+    for (tokens.items) |token| {
+        std.debug.print("{s} source={s} flags={}\n", .{ token.text, token.source.name(), token.flags });
+    }
 }
 ```
 

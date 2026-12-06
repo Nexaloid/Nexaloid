@@ -41,6 +41,7 @@ pub const Token = struct {
     pos_id: u16,
     source: Source,
     flags: u16,
+    script: u16,
     score: f32,
 
     pub fn posName(self: Token) ?[:0]const u8 {
@@ -108,6 +109,7 @@ fn onToken(token_ptr: [*c]const c.NxToken, _: [*c]const u8, _: usize, user_data:
         .pos_id = token.pos_id,
         .source = @enumFromInt(token.source),
         .flags = token.flags,
+        .script = token.script,
         .score = token.score,
     }) catch {};
 }

@@ -14,5 +14,18 @@
     "install": "node scripts/check-prebuild.js",
     "test:binding": "node test/regression.js"
   },
-  "gypfile": true
+  "gypfile": true,
+  "files": [
+    "index.js",
+    "platform.js",
+    "binding.gyp",
+    "scripts/",
+    "src/",
+    "test/",
+    "prebuilds/",
+    "data/dict/nexaloid.nxdict",
+    "data/hmm/",
+    "data/entity/",
+    "README.md"
+  ]
 }

@@ -7,13 +7,16 @@ readme = "README.md"
 license = "Apache-2.0"
 repository = "https://github.com/Nexaloid/Nexaloid"
 build = "build.rs"
-include = ["build.rs", "src/**", "data/entity/**", "Cargo.toml", "README.md"]
+# `examples/**` is here because the example is a test target too: cargo reported
+# "ignoring example `regression` as examples\\regression.rs is not included in the published
+# package", which quietly removes a test from the published crate.
+include = ["build.rs", "src/**", "examples/**", "data/entity/**", "Cargo.toml", "README.md"]
 
 [dependencies]
-nexaloid-sys = { version = ">=1.0,<2", path = "../nexaloid-sys" }
+nexaloid-sys = { version = ">=1.1,<2", path = "../nexaloid-sys" }
 # Entity model and dictionary live in their own crate; DEP_NEXALOID_DATA_DATA_DIR points at
 # them so the build script can stage a deployable copy next to the executable.
-nexaloid-data = { version = "=1.0.7", path = "../nexaloid-data" }
+nexaloid-data = { version = "=1.1.0", path = "../nexaloid-data" }
 
 [lib]
 path = "src/lib.rs"

@@ -17,4 +17,15 @@ dependencies = ["nexaloid-data==2026.1202.6"]
 where = ["src"]
 
 [tool.setuptools.package-data]
-nexaloid = ["native/*"]
+# Runtime libraries only, flat and per-platform. `native/*` matched the flat files and silently
+# skipped `native/<platform>-<arch>/` — the directory the loader prefers — so the per-platform
+# layout existed in the source tree and not in any wheel. `.pdb` debug symbols and `.lib` import
+# libraries are not runtime files and were riding along for no reason.
+nexaloid = [
+    "native/*.dll",
+    "native/*.so",
+    "native/*.dylib",
+    "native/*/*.dll",
+    "native/*/*.so",
+    "native/*/*.dylib",
+]

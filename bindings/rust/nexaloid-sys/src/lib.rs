@@ -212,11 +212,9 @@ pub enum NxMode {
 pub struct NxConfig {
     pub dict_path: *const c_char,
     pub user_dict_path: *const c_char,
-    pub enable_hmm: u32,
-    pub enable_normalization: u32,
     pub enable_plugins: u32,
     pub preserve_whitespace: u32,
-    pub reserved: [u32; 5],
+    pub reserved: [u32; 7],
     pub domain_dict_path: *const c_char,
 }
 
@@ -225,11 +223,10 @@ impl Default for NxConfig {
         Self {
             dict_path: std::ptr::null(),
             user_dict_path: std::ptr::null(),
-            enable_hmm: 0,
-            enable_normalization: 0,
-            enable_plugins: 0,
+            // Plugins are applied by default; 0 here would silently disable them.
+            enable_plugins: 1,
             preserve_whitespace: 0,
-            reserved: [0; 5],
+            reserved: [0; 7],
             domain_dict_path: std::ptr::null(),
         }
     }
@@ -246,6 +243,7 @@ pub struct NxToken {
     pub pos_id: u16,
     pub source: u16,
     pub flags: u16,
+    pub script: u16,
     pub score: f32,
 }
 
@@ -277,6 +275,8 @@ pub struct NxTokenSpan {
     pub start: u32,
     pub count: u32,
 }
+
+pub type NxSentenceCallback = extern "C" fn(start_byte: u32, end_byte: u32, user_data: *mut c_void);
 
 #[cfg_attr(windows, link(name = "nexaloid"))]
 #[cfg_attr(not(windows), link(name = "nexaloid", kind = "static"))]
@@ -354,4 +354,119 @@ extern "C" {
     ) -> NxStatus;
     pub fn nx_reload_user_dict(engine: *mut NxEngine, user_dict_path: *const c_char) -> NxStatus;
     pub fn nx_status_message(status: NxStatus) -> *const c_char;
+    /// Thread-local detail for the last failure, or an empty string.
+    pub fn nx_last_error() -> *const c_char;
+    /// Create an engine bound to a compiled language profile.
+    pub fn nx_engine_new_with_profile(
+        config: *const NxConfig,
+        profile_tag: *const c_char,
+        out_engine: *mut *mut NxEngine,
+    ) -> NxStatus;
+    /// Create an engine whose primary language is defined by a JSON profile.
+    pub fn nx_engine_new_from_profile(
+        config: *const NxConfig,
+        json: *const u8,
+        json_len: usize,
+        out_engine: *mut *mut NxEngine,
+    ) -> NxStatus;
+    /// Attach connection costs indexed by POS class, or clear them with a NULL pointer.
+    pub fn nx_set_bigram_matrix(
+        engine: *mut NxEngine,
+        costs: *const f32,
+        cost_count: usize,
+        rows: u32,
+        cols: u32,
+    ) -> NxStatus;
+
+    /// Attach connection costs scoped to one profile's scripts, or clear that scope.
+    pub fn nx_set_bigram_matrix_for(
+        engine: *mut NxEngine,
+        profile_tag: *const c_char,
+        costs: *const f32,
+        cost_count: usize,
+        rows: u32,
+        cols: u32,
+    ) -> NxStatus;
+
+    /// Load a published domain release bundle in one call.
+    pub fn nx_load_domain_bundle(
+        engine: *mut NxEngine,
+        release_dir: *const c_char,
+        options_json: *const c_char,
+    ) -> NxStatus;
+
+    /// Register a language profile supplied as JSON.
+    pub fn nx_load_profile(engine: *mut NxEngine, json: *const u8, json_len: usize) -> NxStatus;
+
+    /// Number of providers loaded on this engine.
+    pub fn nx_plugin_count(engine: *mut NxEngine, out_count: *mut u32) -> NxStatus;
+
+    /// Metadata of the provider at `index`, in load order.
+    pub fn nx_plugin_metadata_at(
+        engine: *mut NxEngine,
+        index: u32,
+        out_metadata: *mut NxPluginMetadata,
+    ) -> NxStatus;
+
+    /// The provider's declared default config, or NULL when it declares none.
+    pub fn nx_plugin_default_config_at(
+        engine: *mut NxEngine,
+        index: u32,
+        out_json: *mut *const c_char,
+    ) -> NxStatus;
+
+    /// Number of lexicons attached to the engine, including the primary one.
+    pub fn nx_engine_lexicon_count(engine: *mut NxEngine) -> u32;
+
+    /// Number of language profiles compiled into this build.
+    pub fn nx_profile_count() -> u32;
+
+    /// BCP 47 tag of the compiled profile at `index`, or NULL when out of range.
+    pub fn nx_profile_tag_at(index: u32) -> *const c_char;
+
+    /// BCP 47 tag of the engine's primary profile.
+    pub fn nx_engine_profile_tag(engine: *mut NxEngine) -> *const c_char;
+    /// Number of profiles registered at runtime on this engine (language packs add one each).
+    pub fn nx_engine_profile_count(engine: *mut NxEngine) -> u32;
+    /// BCP 47 tag of runtime profile `index`, or NULL when out of range.
+    pub fn nx_engine_profile_tag_at(engine: *mut NxEngine, index: u32) -> *const c_char;
+    /// Writing-system name for a script id, e.g. "Han". Static storage; NULL when out of range.
+    pub fn nx_script_name(script_id: u16) -> *const c_char;
+    /// UCD General_Category name ("Ll", "Nd", "Mn"); NULL when out of range.
+    pub fn nx_category_name(category: u16) -> *const c_char;
+    /// Stable id for a POS tag name, or 0 when the name is unknown.
+    pub fn nx_pos_tag_id(name: *const c_char) -> u16;
+    /// Install a language pack directory; `options_json` may be NULL.
+    pub fn nx_load_language_pack(
+        engine: *mut NxEngine,
+        pack_dir: *const c_char,
+        options_json: *const c_char,
+    ) -> NxStatus;
+    /// Add a script-scoped lexicon and report its index.
+    pub fn nx_engine_add_lexicon(engine: *mut NxEngine, profile_tag: *const c_char, out_index: *mut u32) -> NxStatus;
+    /// Load one lexicon file into a lexicon slot.
+    pub fn nx_load_lexicon_dict(engine: *mut NxEngine, index: u32, path: *const c_char, kind: u32) -> NxStatus;
+    /// BCP 47 tag of the profile this engine resolves for a script id, or NULL.
+    pub fn nx_engine_profile_tag_for_script(engine: *mut NxEngine, script_id: u16) -> *const c_char;
+
+    /// Sentence boundaries are reported through this callback as byte ranges.
+    pub fn nx_split_sentences(
+        text: *const u8,
+        text_len: usize,
+        callback: NxSentenceCallback,
+        user_data: *mut c_void,
+    ) -> NxStatus;
+}
+
+/// Provider metadata, as the C ABI reports it.
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct NxPluginMetadata {
+    pub abi_version: u32,
+    /// Owned by the plugin; valid until the engine is freed.
+    pub name: *const c_char,
+    pub version: *const c_char,
+    pub kind: u32,
+    /// Non-zero when the plugin was loaded with "thread_safe": true.
+    pub thread_safe: u32,
 }

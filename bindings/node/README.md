@@ -31,13 +31,15 @@ for (const token of tokenizer.tokenize("昨日中概股集体跌超百分之五"
 The default tokenizer uses the packaged `data/dict/nexaloid.tsv`. Pass `dictPath` when you need a custom dictionary:
 
 ```js
-const tokenizer = new nexaloid.Tokenizer({ dictPath: "data/dict/nexaloid.tsv" });
+// `Tokenizer` is destructured from the package in the block above; the earlier version of this
+// example called `nexaloid.Tokenizer` and threw `ReferenceError: nexaloid is not defined`.
+const tokenizer = new Tokenizer({ dictPath: "data/dict/nexaloid.tsv" });
 ```
 
 Whitespace tokens are filtered by default. Use `preserveWhitespace` when exact source shape matters:
 
 ```js
-const tokenizer = new nexaloid.Tokenizer({ preserveWhitespace: true });
+const tokenizer = new Tokenizer({ preserveWhitespace: true });
 ```
 
 ## Bundled Plugins

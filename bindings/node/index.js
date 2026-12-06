@@ -24,6 +24,18 @@ function preferredDict(directory) {
   return fs.existsSync(binary) ? binary : path.join(directory, "nexaloid.tsv");
 }
 const packagedDictionary = preferredDict(path.join(__dirname, "data", "dict"));
+
+// The shipped dictionary is a Chinese lexicon whose fold the loader checks. Attaching it to another
+// language fails at construction, so a non-Chinese language must not get it.
+function dictionaryFor(options) {
+  if (options.dictPath) return options.dictPath;
+  // A profile supplied as data, or a language other than Chinese, must not inherit the shipped
+  // Chinese lexicon: the loader checks the fold and a mismatch is a hard error.
+  if (options.profileJson) return undefined;
+  const language = typeof options.language === "string" ? options.language : "zh-Hans";
+  if (language.split(/[-_]/)[0].toLowerCase() !== "zh") return undefined;
+  return fs.existsSync(repoDictionary) ? repoDictionary : packagedDictionary;
+}
 const repoDictionary = preferredDict(path.join(root, "data", "dict"));
 const hmmArtifactName = "bmes_hmm_wordhub_lattice.nxhmm";
 const hmmManifestName = "bmes_hmm_wordhub_lattice.manifest.json";
@@ -71,13 +83,106 @@ const Source = Object.freeze({
 });
 
 // JavaScript stays as a convenience shell; segmentation is implemented by the native addon.
+const scriptName = native.scriptName;
+const categoryName = native.categoryName;
+const posTagId = native.posTagId;
+
 class Tokenizer extends native.Tokenizer {
   constructor(options = {}) {
-    super(options.dictPath || (fs.existsSync(repoDictionary) ? repoDictionary : packagedDictionary), options.preserveWhitespace === true);
+    // Refuse a core outside the declared range instead of producing tokens from a mismatched
+    // ABI: `requireCore` existed but nothing called it, so a stale native library was only
+    // visible as wrong offsets.
+    requireCore();
+    super(
+      dictionaryFor(options),
+      options.preserveWhitespace === true,
+      options.profileJson,
+      options.language
+    );
+  }
+
+  /// Create an engine whose primary language is defined by a profile JSON document.
+  ///
+  /// This is how a language that exists only as data becomes an engine's primary language: its
+  /// segmentation policy, folding, unknown-word strategy, and search expansion all come from the
+  /// document instead of the compiled registry.
+  static fromProfile(profileJson, options = {}) {
+    return new Tokenizer({ ...options, profileJson });
   }
 
   lcut(text, options = {}) {
     return super.lcut(text, options.mode || 0);
+  }
+
+  /// BCP 47 tag of the language profile this engine uses for a script id, or undefined.
+  ///
+  /// `token.script` says which writing system a token is in; this says which language policy
+  /// that system falls under for this engine, including a profile a language pack registered.
+  languageOf(token) {
+    return this.languageForScript(token.script);
+  }
+
+  /// Tokenize a document one sentence at a time.
+  ///
+  /// Each entry carries the sentence text and its tokens, with offsets relative to the
+  /// sentence — what a per-sentence pipeline wants.
+  tokenizeSentences(text, mode = 0) {
+    return splitSentences(text).map((sentence) => ({
+      sentence,
+      tokens: super.tokenize(sentence, mode),
+    }));
+  }
+
+  /// BCP 47 tag of this engine's primary language profile.
+  ///
+  /// The engine is the authority: a profile supplied as JSON reports its own tag, not the
+  /// default the constructor would otherwise have assumed.
+  /// Number of lexicons attached to this engine, including the primary one.
+  ///
+  /// This is how a caller confirms that a language pack actually installed: a pack that failed to
+  /// load leaves the count unchanged, and nothing else reports it.
+  get lexiconCount() {
+    return super.lexiconCount();
+  }
+
+  /// Describe the providers loaded on this engine, in load order.
+  ///
+  /// Without this a caller cannot tell which provider answered a token, nor what config keys it
+  /// accepts, without reading each plugin's README.
+  get pluginInfo() {
+    return super.plugins();
+  }
+
+  get language() {
+    return super.language();
+  }
+
+  /// BCP 47 tags of the profiles this engine registered at runtime.
+  ///
+  /// Compiled profiles are always available and are not repeated here; this lists what was
+  /// added afterwards, one entry per language a pack brought.
+  runtimeProfileTags() {
+    return super.runtimeProfileTags();
+  }
+
+  /// Install a language pack directory (`pack.json`, a lexicon, an optional matrix).
+  ///
+  /// The pack's tag must resolve to a compiled profile or its own `profile.json`, and its
+  /// lexicon must have been folded with that profile's fold. Packs are script-scoped: they add
+  /// a lexicon rather than replacing the primary one. `kind` names the token source the pack
+  /// reports: "base", "domain", or "user".
+  loadLanguagePack(packDir, kind = "base") {
+    return super.loadLanguagePack(packDir, kind);
+  }
+
+  /// Add a script-scoped lexicon for `profileTag` and return its index.
+  addLexicon(profileTag) {
+    return super.addLexicon(profileTag);
+  }
+
+  /// Load one lexicon file into a lexicon slot.
+  loadLexiconDict(index, path, kind = 0) {
+    return super.loadLexiconDict(index, path, kind);
   }
 
   cutForSearch(text) {
@@ -161,10 +266,18 @@ function entityPluginConfig(artifact = entityArtifactPath) {
 
 // The package is date-versioned, so its number says when it was built rather than what it
 // works with. Compatibility is this range, and the native core decides it.
-const SUPPORTED_CORE = ">=1.0,<2";
+const SUPPORTED_CORE = ">=2.0,<3";
 
 function coreSatisfies(required = SUPPORTED_CORE) {
   return native.coreSatisfies(required);
+}
+
+/// Split text into sentences with the UAX #29 rules.
+///
+/// Script-neutral, and needs no tokenizer: Latin abbreviations, CJK full stops, and Arabic
+/// question marks go through the same rules. The pieces concatenate back to the input.
+function splitSentences(text) {
+  return native.splitSentences(text);
 }
 
 function runtimeVersion() {
@@ -179,11 +292,35 @@ function requireCore(required = SUPPORTED_CORE) {
   );
 }
 
+/// BCP 47 tags of every language profile compiled into this build.
+///
+/// A caller cannot hardcode a language list that stays true, and the runtime already knows it.
+const availableLanguages = () => native.availableLanguages();
+
+/// Built-in rule ids for `setRuleConfig`, and a mask enabling all of them.
+const RULE = Object.freeze({
+  URL: 0,
+  EMAIL: 1,
+  TIMESTAMP: 2,
+  WINDOWS_PATH: 3,
+  IPV6: 4,
+  NUMBER_UNIT: 5,
+  MARKET_DAY: 6,
+  ASCII_TERM: 7,
+  ALL: (1 << 8) - 1
+});
+
 module.exports = {
   Tokenizer,
+  RULE,
+  availableLanguages,
   SUPPORTED_CORE,
   coreSatisfies,
   runtimeVersion,
+  splitSentences,
+  scriptName,
+  posTagId,
+  categoryName,
   requireCore,
   hmmArtifactPath,
   hmmManifestPath,
