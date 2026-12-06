@@ -52,7 +52,7 @@ def stage(prefix: Path, tag: str, target: str) -> list[str]:
                 "zig", "build-lib",
                 "-target", target,
                 "-O", "ReleaseFast",
-                "-static", "-lc",
+                "-static", "-lc", "-fcompiler-rt",
                 f"-femit-bin={archive}",
                 str(CORE / "src" / "nexaloid_ffi.zig"),
             ],

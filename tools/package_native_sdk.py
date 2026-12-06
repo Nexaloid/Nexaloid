@@ -90,7 +90,7 @@ def build_static_archive(platform: str) -> "Path | None":
             "zig", "build-lib",
             "-target", ZIG_TARGETS[platform],
             "-O", "ReleaseFast",
-            "-static", "-lc",
+            "-static", "-lc", "-fcompiler-rt",
             f"-femit-bin={target}",
             str(ROOT / "core" / "src" / "nexaloid_ffi.zig"),
         ],

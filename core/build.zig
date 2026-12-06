@@ -27,6 +27,10 @@ pub fn build(b: *std.Build) void {
                 .link_libc = true,
             }),
         });
+        // Carry compiler-rt inside the archive. Without it a consumer linking `libnexaloid.a` has to
+        // supply `roundq` and friends itself — the Windows cgo directive had learned to pass
+        // -lquadmath, and Linux and macOS had no equivalent, which is how CI found this.
+        static_lib.bundle_compiler_rt = true;
         b.installArtifact(static_lib);
     }
 
