@@ -65,7 +65,22 @@ static void expect(NxEngine *engine, const char *text, const char **expected, si
 
 int main(void) {
     NxConfig cfg = {0};
-    cfg.dict_path = "data/dict/nexaloid.tsv";
+    /* The SDK ships the compiled dictionary; a checkout has the text one. This file is also the
+       example a consumer compiles, and a hardcoded name that does not exist in the archive makes
+       the example exit with status 1 and no explanation. */
+    cfg.dict_path = "data/dict/nexaloid.nxdict";
+    {
+        FILE *probe = fopen(cfg.dict_path, "rb");
+        if (probe == NULL) {
+            cfg.dict_path = "data/dict/nexaloid.tsv";
+            probe = fopen(cfg.dict_path, "rb");
+        }
+        if (probe == NULL) {
+            fprintf(stderr, "no dictionary at data/dict/nexaloid.nxdict or .tsv\n");
+            return 1;
+        }
+        fclose(probe);
+    }
     NxEngine *engine = NULL;
     if (nx_engine_new(&cfg, &engine) != NX_OK) return 1;
 
