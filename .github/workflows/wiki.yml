@@ -43,9 +43,11 @@ jobs:
           cp wiki/*.md "$work"/
 
           cd "$work"
-          git -c user.name="github-actions[bot]" \
-              -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
-              add -A
+          # The identity belongs to the commit, not to `git add`; passing it to the wrong command is
+          # how the first run failed with "empty ident name".
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
           if git diff --cached --quiet; then
             echo "the wiki already matches wiki/"
             exit 0
