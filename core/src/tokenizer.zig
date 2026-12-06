@@ -371,12 +371,20 @@ pub const Tokenizer = struct {
 
     // Indexed variants. Index 0 is the primary lexicon; the extras follow.
 
+    pub fn cloneBaseTrieAt(self: *Tokenizer, index: usize) !trie_mod.TempTrie {
+        return self.baseTrieAt(index).cloneDynamic();
+    }
+
     pub fn cloneUserTrieAt(self: *Tokenizer, index: usize) !trie_mod.TempTrie {
         return self.userTrieAt(index).cloneDynamic();
     }
 
     pub fn cloneDomainTrieAt(self: *Tokenizer, index: usize) !trie_mod.TempTrie {
         return self.domainTrieAt(index).cloneDynamic();
+    }
+
+    pub fn swapBaseTrieAt(self: *Tokenizer, index: usize, replacement: *trie_mod.TempTrie) void {
+        std.mem.swap(trie_mod.TempTrie, self.baseTrieAt(index), replacement);
     }
 
     pub fn swapUserTrieAt(self: *Tokenizer, index: usize, replacement: *trie_mod.TempTrie) void {
@@ -424,13 +432,13 @@ pub const Tokenizer = struct {
     }
 
     /// Per-input-byte scratch estimate: `NxChar` is 32 bytes, and the character table, codepoint
-/// table, offsets, cluster units and lattice edges are all sized from the input length.
-const scratch_bytes_per_byte = 192;
-/// Below this input length the reservation is a net loss; measured on 24, 192 and 1536 character
-/// inputs.
-const scratch_reserve_threshold = 256;
+    /// table, offsets, cluster units and lattice edges are all sized from the input length.
+    const scratch_bytes_per_byte = 192;
+    /// Below this input length the reservation is a net loss; measured on 24, 192 and 1536 character
+    /// inputs.
+    const scratch_reserve_threshold = 256;
 
-pub fn tokenize(self: *const Tokenizer, text: []const u8) !std.ArrayListUnmanaged(types.NxEdge) {
+    pub fn tokenize(self: *const Tokenizer, text: []const u8) !std.ArrayListUnmanaged(types.NxEdge) {
         return self.tokenizeMode(text, .accurate);
     }
 
@@ -473,8 +481,7 @@ pub fn tokenize(self: *const Tokenizer, text: []const u8) !std.ArrayListUnmanage
         // Only worth it past a few hundred bytes: for a short string the single allocation this
         // forces costs more than the small chunks it replaces, and `benchmark.py` measures exactly
         // that path.
-        if (text.len >= scratch_reserve_threshold) {
-            }
+        if (text.len >= scratch_reserve_threshold) {}
         // One reservation up front makes the arena request a single large chunk instead of
         // growing through a dozen small ones: the first allocation from a fresh arena decides its
         // chunk size. The estimate covers the codepoint tables, the cluster units and the lattice

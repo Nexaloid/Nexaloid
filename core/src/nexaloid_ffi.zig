@@ -394,13 +394,18 @@ export fn nx_load_language_pack(
     const dir = pack_dir orelse return .invalid_config;
     const path = std.mem.span(dir);
     loadLanguagePack(ptr, path, options_json) catch |err| {
-        diag.set("language pack {s}: {s}", .{ path, switch (err) {
-            error.LanguagePackInvalid => "pack.json is missing, malformed, or declares an unknown schema or script",
-            error.LanguagePackOptions => "the options JSON is malformed (expected an object such as {\"kind\":\"domain\"})",
-            error.Io => "a file could not be read",
-            error.OutOfMemory => "out of memory",
-            else => "rejected",
-        }});
+        // A lower layer may already have recorded the actionable reason (a fold
+        // mismatch names both folds, a hash mismatch names the file). Replacing it
+        // with "rejected" is how a caller ends up guessing which field was wrong.
+        if (diag.get()[0] == 0) {
+            diag.set("language pack {s}: {s}", .{ path, switch (err) {
+                error.LanguagePackInvalid => "pack.json is missing, malformed, or declares an unknown schema or script",
+                error.LanguagePackOptions => "the options JSON is malformed (expected an object such as {\"kind\":\"domain\"})",
+                error.Io => "a file could not be read",
+                error.OutOfMemory => "out of memory",
+                else => "rejected",
+            }});
+        }
         return statusFromError(err);
     };
     return .ok;
@@ -2168,12 +2173,30 @@ fn loadBinaryDict(engine: *NxEngine, data: []const u8, target: DictTarget) !void
         return;
     }
 
-    var staged = if (target.kind == .domain) try engine.tokenizer.cloneDomainTrieAt(target.lexicon) else try engine.tokenizer.cloneUserTrieAt(target.lexicon);
+    // A language pack is an *added* lexicon, so its `base` kind has to land in that
+    // lexicon's base trie. Sending it to the user trie (the old behaviour for every
+    // non-index-0 base dictionary) made the pack's tokens report `user_dict` and broke
+    // the kind contract for the one form production packs actually use.
+    var staged = switch (target.kind) {
+        .base => if (target.lexicon == 0)
+            try engine.tokenizer.cloneUserTrieAt(0)
+        else
+            try engine.tokenizer.cloneBaseTrieAt(target.lexicon),
+        .domain => try engine.tokenizer.cloneDomainTrieAt(target.lexicon),
+        .user => try engine.tokenizer.cloneUserTrieAt(target.lexicon),
+    };
     defer staged.deinit();
     var next_id = engine.next_word_id;
     var apply_ctx = BinaryEntryApplyContext{ .allocator = engine.allocator, .trie = &staged, .profile = engine.tokenizer.foldProfileAt(target.lexicon), .next_id = &next_id };
     _ = try walkBinaryEntries(data, layout.entries_offset, layout.entry_count, &apply_ctx, applyBinaryEntry);
-    if (target.kind == .domain) engine.tokenizer.swapDomainTrieAt(target.lexicon, &staged) else engine.tokenizer.swapUserTrieAt(target.lexicon, &staged);
+    switch (target.kind) {
+        .base => if (target.lexicon == 0)
+            engine.tokenizer.swapUserTrieAt(0, &staged)
+        else
+            engine.tokenizer.swapBaseTrieAt(target.lexicon, &staged),
+        .domain => engine.tokenizer.swapDomainTrieAt(target.lexicon, &staged),
+        .user => engine.tokenizer.swapUserTrieAt(target.lexicon, &staged),
+    }
     engine.next_word_id = next_id;
 }
 

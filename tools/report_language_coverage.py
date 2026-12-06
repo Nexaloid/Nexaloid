@@ -64,8 +64,12 @@ def profile_policy(tag: str) -> dict:
     }
 
 
-def measure(tag: str) -> tuple[Counter, list[str]]:
-    """Tokenize the sample sentence and count where the tokens came from."""
+def measure(tag: str, pack: Path | None = None) -> tuple[Counter, list[str]]:
+    """Tokenize the sample sentence and count where the tokens came from.
+
+    When a language pack exists for `tag`, load it: the coverage table must describe
+    what the build plus the installed pack actually do, not the core alone.
+    """
     from nexaloid import Tokenizer
 
     text = LANGUAGES.get(tag)
@@ -73,6 +77,8 @@ def measure(tag: str) -> tuple[Counter, list[str]]:
         return Counter(), []
     tokenizer = Tokenizer(language=tag)
     try:
+        if pack is not None:
+            tokenizer.load_language_pack(pack)
         tokens = tokenizer.tokenize(text)
     finally:
         tokenizer.close()
@@ -97,7 +103,8 @@ def status_for(sources: Counter, policy: dict) -> str:
 
 def packs() -> list[tuple[str, Path]]:
     found = []
-    for directory in (ROOT / "langs", ROOT / "data" / "langs"):
+    candidates = [ROOT / "langs", ROOT / "data" / "langs", ROOT.parent / "NexaloidThai" / "releases"]
+    for directory in candidates:
         if not directory.is_dir():
             continue
         for pack in sorted(directory.iterdir()):
@@ -115,6 +122,7 @@ def packs() -> list[tuple[str, Path]]:
 def render() -> str:
     profiles = compiled_profiles()
     packs_found = packs()
+    pack_for = {tag: pack for tag, pack in packs_found}
 
     lines = [
         "# Language coverage",
@@ -130,7 +138,7 @@ def render() -> str:
     ]
     for tag in profiles:
         policy = profile_policy(tag)
-        sources, _ = measure(tag)
+        sources, _ = measure(tag, pack_for.get(tag))
         measured = ", ".join(
             f"{SOURCE_LABELS.get(name, name)} {count}"
             for name, count in sorted(sources.items(), key=lambda item: -item[1])
@@ -144,7 +152,11 @@ def render() -> str:
     if packs_found:
         lines.extend(["", "## Installed language packs", "", "| tag | directory |", "|---|---|"])
         for tag, pack in packs_found:
-            lines.append(f"| `{tag}` | `{pack.relative_to(ROOT)}` |")
+            try:
+                label = pack.relative_to(ROOT)
+            except ValueError:
+                label = Path("..") / pack.relative_to(ROOT.parent)
+            lines.append(f"| `{tag}` | `{label.as_posix()}` |")
     else:
         lines.extend(
             [
@@ -163,8 +175,8 @@ def render() -> str:
             "- **segmentation** — `boundary`: spaces (plus UAX #29) delimit words; `inner`: a unit",
             "  is atomic but a lexicon may cut inside it (Korean eojeol); `lattice`: the dictionary",
             "  decides inside a run, because the script is written without spaces.",
-            "- **unknown** — what a word no lexicon knows becomes: `cluster`, `run`, or `model`",
-            "  (a plugin may propose words; without one it behaves like `cluster`).",
+            "- **unknown** — what a word no lexicon knows becomes: `single` (one token per cluster),",
+            "  `run`, or `model` (a plugin may propose words; without one it behaves like `single`).",
             "- **run runs** — how an unknown run is grouped: `class` by coarse behaviour class (Han,",
             "  kana, and Hangul share it), `script` by writing system, which splits Japanese into",
             "  kanji stems and kana inflection.",

@@ -1039,6 +1039,27 @@ def check_language_pack_scaffold() -> None:
         assert rejected.returncode != 0, "an unknown script was accepted"
         assert "not_a_script" in (rejected.stdout + rejected.stderr)
 
+        # The runtime accepts single/run/model. The scaffold once offered "cluster",
+        # wrote it into profile.json, and the resulting pack was rejected at load time
+        # with a message about pack.json. The two lists must stay identical, so the
+        # value the runtime refuses has to fail here, before a file is written.
+        cluster = subprocess.run(
+            [
+                sys.executable,
+                str(ROOT / "tools" / "scaffold_language_pack.py"),
+                "--tag", "xx-Armn",
+                "--scripts", "armenian",
+                "--unknown", "cluster",
+                "--out", str(Path(directory) / "cluster"),
+            ],
+            cwd=str(ROOT),
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+        )
+        assert cluster.returncode != 0, "scaffold accepted unknown=cluster"
+        assert "cluster" in (cluster.stdout + cluster.stderr), cluster.stderr
+
 
 GRAPHEME_BREAK_FILE = ROOT / "data" / "golden" / "grapheme_break.json"
 _ATTACHING_RANGES: list[tuple[int, int]] | None = None

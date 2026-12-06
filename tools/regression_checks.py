@@ -581,6 +581,30 @@ def check_language_coverage_doc() -> None:
     assert result.returncode == 0, (result.stdout + result.stderr).strip()
 
 
+def check_language_pack_quality() -> None:
+    """A real pack clears the quality gates on the synthetic Thai fixture.
+
+    The fixture is mechanical, not a quality claim. What it pins is the contract a
+    real language pack needs: the pack installs, its words report base_dict, the
+    tokens tile the input, other languages do not move, and the run is deterministic.
+    The failure drills that prove each gate can go red live in the harness docstring
+    and in the program document.
+    """
+    result = subprocess.run(
+        [
+            sys.executable,
+            str(ROOT / "tools" / "check_language_pack_quality.py"),
+            "--fixture",
+            "--quiet",
+        ],
+        cwd=str(ROOT),
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+    )
+    assert result.returncode == 0, (result.stdout + result.stderr).strip()
+
+
 def check_bindings() -> None:
     """Every language binding builds and runs against this core."""
     if not (ROOT / "bindings" / "python" / "src" / "nexaloid" / "native").is_dir():
@@ -758,6 +782,7 @@ def main() -> int:
         check_rule_audit,
         check_language_coverage_doc,
         check_language_golden,
+        check_language_pack_quality,
     ]
     failed = 0
     skipped = 0

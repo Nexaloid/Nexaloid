@@ -76,8 +76,8 @@ def validate(profile: dict) -> list[str]:
             )
     if profile["segmentation"] not in ("boundary", "inner", "lattice"):
         problems.append("segmentation must be boundary, inner, or lattice")
-    if profile["unknown"] not in ("single", "cluster", "run", "model"):
-        problems.append("unknown must be single, cluster, run, or model")
+    if profile["unknown"] not in ("single", "run", "model"):
+        problems.append("unknown must be single, run, or model")
     if profile["run_boundary"] not in ("class", "script"):
         problems.append("run_boundary must be class or script")
     if profile["fold"]["form"] not in ("none", "nfc", "nfkc"):
@@ -102,8 +102,8 @@ def main() -> int:
     parser.add_argument(
         "--unknown",
         default="run",
-        choices=["single", "cluster", "run", "model"],
-        help="what a word no lexicon knows becomes",
+        choices=["single", "run", "model"],
+        help="what a word no lexicon knows becomes (single = one token per cluster)",
     )
     parser.add_argument("--fold", default="nfkc", choices=["none", "nfc", "nfkc"])
     parser.add_argument("--no-casefold", action="store_true")

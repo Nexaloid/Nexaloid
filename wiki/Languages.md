@@ -10,7 +10,7 @@ expands. That is why one binary behaves correctly for all of them.
 | `zh-Hant` | Han | dictionary; traditional forms folded onto the same keys |
 | `ja` | Han, Kana | dictionary; kana runs follow the Japanese boundary policy |
 | `ko` | Hangul | dictionary; Hangul syllables are never split |
-| `th` | Thai | **no lexicon in this release** — segments at the grapheme cluster |
+| `th` | Thai | dictionary segmentation via the `NexaloidThai` pack (`releases/pack-th`); the core alone falls back to clusters |
 | `km` | Khmer | **no lexicon in this release** — cluster segmentation |
 | `lo` | Lao | **no lexicon in this release** — cluster segmentation |
 | `my` | Myanmar | **no lexicon in this release** — cluster segmentation |

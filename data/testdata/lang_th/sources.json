@@ -1,0 +1,15 @@
+{
+  "tag": "th",
+  "version": "0.1.0",
+  "synthetic": true,
+  "sources": [
+    {
+      "id": "fixture-th-sentences",
+      "license": "CC0-1.0",
+      "synthetic": true,
+      "role": "raw",
+      "note": "hand-written fixture sentences; not corpus data and not evidence of Thai quality"
+    }
+  ],
+  "gold_sha256": "91413d786942233d6f543c2de0c963534372f172147f996a44c7f0df0ed959e0"
+}
