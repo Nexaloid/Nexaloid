@@ -36,6 +36,16 @@ def main() -> int:
     bigrams = list((ROOT / "data").rglob("*.nxbigram"))
     check(not bigrams, "no bigram matrix ships in data/", problems)
 
+    # Every wiki page is reachable from the sidebar; a page nobody links is a page nobody reads.
+    wiki = ROOT / "wiki"
+    sidebar = wiki / "_Sidebar.md"
+    if wiki.is_dir():
+        assert sidebar.is_file(), "wiki/_Sidebar.md is missing"
+        navigation = sidebar.read_text(encoding="utf-8")
+        pages = sorted(path.stem for path in wiki.glob("*.md") if not path.name.startswith("_"))
+        orphans = [page for page in pages if f"({page})" not in navigation]
+        check(not orphans, f"every wiki page is linked from the sidebar (orphans: {orphans})", problems)
+
     # "`data/dict/nexaloid.nxdict` is NXDICT4"
     dictionary = ROOT / "data" / "dict" / "nexaloid.nxdict"
     magic = dictionary.read_bytes()[:8] if dictionary.is_file() else b""
