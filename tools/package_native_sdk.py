@@ -10,17 +10,119 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 
 
+ZIG_TARGETS = {
+    "windows-x64": "x86_64-windows-gnu",
+    "windows-arm64": "aarch64-windows-gnu",
+    "linux-x64": "x86_64-linux-gnu",
+    "linux-arm64": "aarch64-linux-gnu",
+    "linux-armv7": "arm-linux-gnueabihf",
+    "linux-musl": "x86_64-linux-musl",
+    "riscv64": "riscv64-linux-gnu",
+    "darwin-x64": "x86_64-macos",
+    "darwin-arm64": "aarch64-macos",
+}
+
+
+def build_root(platform: str) -> Path:
+    """Build this platform's core and providers, and return the prefix they live in.
+
+    The packager used to glob `core/zig-out`, which holds whatever the last build happened to
+    leave: a Linux SDK packaged from a Windows build tree, or a macOS one that failed outright
+    because the `.dylib` providers were never put there. Building the target first makes each
+    archive correct by construction, and an SDK never mixes platforms.
+    """
+    import subprocess
+
+    target = ZIG_TARGETS.get(platform)
+    if target is None:
+        raise SystemExit(f"unknown platform {platform!r}; known: {', '.join(sorted(ZIG_TARGETS))}")
+    prefix = ROOT / ".work" / "native-sdk" / platform
+    built = subprocess.run(
+        ["zig", "build", "-Doptimize=ReleaseFast", f"-Dtarget={target}", "--prefix", str(prefix)],
+        cwd=ROOT / "core",
+        capture_output=True,
+        text=True,
+    )
+    if built.returncode != 0:
+        raise SystemExit(f"the core did not build for {platform}: {(built.stderr or '').strip()[-200:]}")
+
+    suffix = ".dll" if platform.startswith("windows") else ".dylib" if platform.startswith("darwin") else ".so"
+    for stem in ("hmm_lattice", "entity_bmes"):
+        out = prefix / "lib" / f"nexaloid_plugin_{stem}{suffix}"
+        provider = subprocess.run(
+            [
+                "zig", "build-lib",
+                "-target", target,
+                "-O", "ReleaseFast",
+                "-mcpu", "baseline",
+                "-dynamic", "-lc",
+                f"-femit-bin={out}",
+                str(ROOT / "tools" / f"{stem}_plugin.zig"),
+            ],
+            cwd=ROOT,
+            capture_output=True,
+            text=True,
+        )
+        if provider.returncode != 0:
+            raise SystemExit(
+                f"provider {stem} did not build for {platform}: {(provider.stderr or '').strip()[-200:]}"
+            )
+    return prefix
+
+
+def build_static_archive(platform: str) -> "Path | None":
+    """A static archive for windows-gnu, so a consumer can ship one executable.
+
+    Zig builds it from the same sources; mingw links it directly. Without it the archive only
+    offered a DLL, and deployment meant copying `nexaloid.dll` beside every executable.
+    """
+    if not platform.startswith("windows"):
+        return None
+    import subprocess
+
+    prefix = build_root(platform)
+    target = prefix / "lib" / "libnexaloid.a"
+    # Always rebuild: a cached archive outlived a signature change and the static example then
+    # linked a library with a different ABI, failing with an unexplained invalid-config status.
+    target.parent.mkdir(parents=True, exist_ok=True)
+    built = subprocess.run(
+        [
+            "zig", "build-lib",
+            "-target", ZIG_TARGETS[platform],
+            "-O", "ReleaseFast",
+            "-static", "-lc",
+            f"-femit-bin={target}",
+            str(ROOT / "core" / "src" / "nexaloid_ffi.zig"),
+        ],
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+    )
+    if built.returncode != 0 or not target.is_file():
+        print(f"static archive for {platform} did not build: {(built.stderr or '').strip()[-160:]}")
+        return None
+    return target
+
+
 def native_libs(platform: str) -> list[Path]:
+    prefix = build_root(platform)
     if platform.startswith("windows-"):
-        names = ("nexaloid.dll", "nexaloid.lib", "libnexaloid.dll.a")
+        static = build_static_archive(platform)
+        names = ("nexaloid.dll", "nexaloid.lib", "libnexaloid.dll.a", "libnexaloid.a")
+        libs = [path for name in names for path in prefix.rglob(name)]
+        if static is not None and static not in libs:
+            libs.append(static)
+        if not libs:
+            raise FileNotFoundError(f"native library for {platform} under {prefix}")
+        return libs
     elif platform.startswith("darwin-"):
         names = ("libnexaloid.dylib",)
     else:
-        names = ("libnexaloid.so",)
+        names = ("libnexaloid.so", "libnexaloid.a")
 
-    libs = [path for name in names for path in (ROOT / "core" / "zig-out").rglob(name)]
+    libs = [path for name in names for path in prefix.rglob(name)]
     if not libs:
-        raise FileNotFoundError(f"native library for {platform} under core/zig-out")
+        raise FileNotFoundError(f"native library for {platform} under {prefix}")
     return libs
 
 
@@ -37,8 +139,9 @@ def plugin_lib_names(platform: str) -> tuple[str, str]:
 def native_plugins(platform: str) -> list[Path]:
     out = []
     missing = []
+    prefix = build_root(platform)
     for name in plugin_lib_names(platform):
-        matches = list((ROOT / "core" / "zig-out").rglob(name))
+        matches = list(prefix.rglob(name))
         if matches:
             out.append(matches[0])
         else:
@@ -123,6 +226,59 @@ def package_name(version: str, platform: str, language: str) -> str:
     return f"nexaloid-{language}-{version}-{platform}"
 
 
+ZIG_README = """# Zig module
+
+`nexaloid.zig` wraps the C ABI in `@cImport`; it needs this package's `include/` and `lib/`.
+
+    zig build-exe --dep nexaloid \\
+        -Mroot=examples/zig/tokenize.zig \\
+        -Mnexaloid=zig/nexaloid.zig \\
+        -lc -Iinclude -Llib -lnexaloid \\
+        -femit-bin=tokenize
+
+`-lc` is not optional: `nexaloid.zig` uses `@cImport` and calls libc, and Zig links libc only when
+asked. Without it the program links and then crashes at address 0 on the first libc call.
+
+Set `LD_LIBRARY_PATH=lib` (Linux), `DYLD_LIBRARY_PATH=lib` (macOS), or put `nexaloid.dll`
+beside the executable (Windows) when linking the shared library. `lib/libnexaloid.a` is also
+shipped on Linux and macOS if you prefer a static link.
+"""
+
+
+def place_windows_runtime(root: Path) -> None:
+    """Copy the DLLs to the archive root as well as `lib/`.
+
+    Windows resolves a DLL beside the executable, not beside the library the linker was pointed at,
+    so an archive whose DLLs live only in `lib/` produces an example that compiles and then exits
+    with STATUS_DLL_NOT_FOUND. The copies are the same files; `lib/` stays for linking.
+    """
+    source = root / "lib"
+    if not source.is_dir():
+        return
+    import shutil
+
+    for artifact in source.glob("*.dll"):
+        shutil.copy2(artifact, root / artifact.name)
+
+
+def copy_fixture_pack(root: Path) -> None:
+    """Ship the tiny fixture language pack the examples use.
+
+    Without it the examples ship a case they can only skip, and a consumer compiling them sees a
+    message about a missing directory rather than a demonstration.
+    """
+    source = ROOT / "data" / "testdata" / "xx-armn"
+    if not source.is_dir():
+        return
+    import shutil
+
+    destination = root / "data" / "testdata" / "xx-armn"
+    destination.mkdir(parents=True, exist_ok=True)
+    for artifact in source.iterdir():
+        if artifact.is_file():
+            shutil.copy2(artifact, destination / artifact.name)
+
+
 def copy_language_files(language: str, root: Path) -> None:
     if language in ("all", "c", "cpp", "zig"):
         copy(ROOT / "core" / "include" / "nexaloid.h", root / "include" / "nexaloid.h")
@@ -136,7 +292,19 @@ def copy_language_files(language: str, root: Path) -> None:
         copy(ROOT / "bindings" / "cpp" / "tests" / "regression.cpp", root / "examples" / "cpp" / "regression.cpp")
 
     if language in ("all", "zig"):
-        copy(ROOT / "bindings" / "zig" / "tests" / "regression.zig", root / "examples" / "zig" / "regression.zig")
+        # The example imports a module named `nexaloid`. The SDK used to ship the example without
+        # the module, so `zig build-exe` failed with "no module named 'nexaloid' available" — a
+        # branch that packaged a file nothing could compile.
+        copy(ROOT / "bindings" / "zig" / "nexaloid.zig", root / "zig" / "nexaloid.zig")
+        # The runnable example, not `tests/regression.zig`: that file is written for `zig test`,
+        # and `std.testing` is inert in an executable, so running it as a demo crashes.
+        copy(ROOT / "bindings" / "zig" / "examples" / "tokenize.zig", root / "examples" / "zig" / "tokenize.zig")
+        (root / "zig" / "README.md").write_text(
+            ZIG_README.format(version="2.4.0"),
+            encoding="utf-8",
+        )
+
+    copy_fixture_pack(root)
 
     if language in ("all", "c", "cpp", "zig"):
         copy(ROOT / "tools" / "hmm_lattice_plugin.zig", root / "plugins" / "hmm_lattice_plugin.zig")
@@ -201,6 +369,8 @@ def package(version: str, platform: str, out_dir: Path, language: str) -> Path:
             copy(lib, root / "lib" / lib.name)
         for plugin in native_plugins(platform):
             copy(plugin, root / "lib" / plugin.name)
+        if platform.startswith("windows"):
+            place_windows_runtime(root)
 
         out = out_dir / f"{name}.zip"
         zip_dir(root, out)

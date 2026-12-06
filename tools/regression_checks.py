@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+import subprocess
 import sys
 import hashlib
 import json
@@ -32,6 +33,7 @@ import nexaloid.tokenizer as tokenizer_module  # noqa: E402
 from nexaloid.tokenizer import _resolve_dict_path, _resolve_domain_dict_path  # noqa: E402
 from nexaloid.tokenizer import NexaloidError  # noqa: E402
 from check_hmm_artifact import main as check_hmm_artifact_main  # noqa: E402
+from check_multilingual import main as multilingual_main  # noqa: E402
 from hmm_score_audit import main as hmm_score_audit_main  # noqa: E402
 from nxdict_builder import MAX_LINE_BYTES, build as build_nxdict, read_rows as read_nxdict_rows  # noqa: E402
 from plugin_integration_checks import build_hmm_plugin, hmm_plugin_name, main as plugin_integration_main  # noqa: E402
@@ -98,8 +100,11 @@ def check_python_callback_exception_propagation() -> None:
     class CallbackFailure(RuntimeError):
         pass
 
-    def fail_token(**kwargs):
-        del kwargs
+    # The binding constructs tokens positionally (ten fields, no keywords) because that is
+    # measurably cheaper per token, so a stand-in must accept both forms. What this check
+    # exercises is exception propagation out of the conversion loop, not the call shape.
+    def fail_token(*args, **kwargs):
+        del args, kwargs
         raise CallbackFailure("injected callback failure")
 
     tokenizer = Tokenizer()
@@ -335,7 +340,10 @@ def check_python_rule_config() -> None:
         assert "foo_bar-123" not in [token.text for token in tokens]
         assert "SH600519" in tokenizer.lcut("买SH600519", HMM=False)
         tokenizer.clear_rules()
-        assert "SH600519" not in tokenizer.lcut("买SH600519", HMM=False)
+        # Disabling the rule no longer splits the ASCII word: an alphanumeric run is
+        # an atomic boundary unit now. What matters is that it stops being NX_SOURCE_RULE.
+        cleared = [token for token in tokenizer.tokenize("买SH600519") if token.text == "SH600519"]
+        assert cleared and cleared[0].source == "boundary", cleared
         tokenizer.load_rules_json(
             '{"version":1,"rules":[{"name":"sku","kind":"charset_span","charset":"A-Z0-9-_","min_len":4,"max_len":16,"score":60}]}'
         )
@@ -538,6 +546,38 @@ def check_plugin_integration() -> None:
     assert plugin_integration_main() == 0
 
 
+def check_language_golden() -> None:
+    """Segmentation of one sentence per language still matches the frozen baseline."""
+    result = subprocess.run(
+        [sys.executable, str(ROOT / "tools" / "check_language_golden.py"), "--quiet"],
+        cwd=str(ROOT),
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+    )
+    assert result.returncode == 0, (result.stdout + result.stderr).strip()
+
+
+def check_language_coverage_doc() -> None:
+    """The generated coverage table still matches the repositories."""
+    import subprocess
+
+    result = subprocess.run(
+        [sys.executable, str(ROOT / "tools" / "report_language_coverage.py"), "--check"],
+        cwd=str(ROOT),
+        capture_output=True,
+        text=True,
+    )
+    assert result.returncode == 0, (result.stdout + result.stderr).strip()
+
+
+def check_bindings() -> None:
+    """Every language binding builds and runs against this core."""
+    from check_bindings import main as bindings_main
+
+    assert bindings_main() == 0
+
+
 def check_real_text_regression() -> None:
     from real_text_regression import main as real_text_main
     assert real_text_main() == 0
@@ -565,13 +605,57 @@ def check_normalization_offsets() -> None:
 def check_emoji_offsets() -> None:
     tokenizer = Tokenizer()
     try:
-        for text, chars, byte_len in [("👩‍💻", 3, 11), ("👍🏽", 2, 8), ("❤️", 2, 6), ("1️⃣", 3, 7)]:
+        # Each sequence is one extended grapheme cluster, so `start_char`/`end_char`
+        # address one unit while the byte span still covers the whole sequence.
+        for text, units, byte_len in [("👩‍💻", 1, 11), ("👍🏽", 1, 8), ("❤️", 1, 6), ("1️⃣", 1, 7)]:
             tokens = tokenizer.tokenize(text)
             assert len(tokens) == 1, (text, tokens)
             token = tokens[0]
-            assert (token.text, token.start_char, token.end_char, token.start_byte, token.end_byte) == (text, 0, chars, 0, byte_len)
+            assert (token.text, token.start_char, token.end_char, token.start_byte, token.end_byte) == (text, 0, units, 0, byte_len)
     finally:
         tokenizer.close()
+
+
+def check_multilingual_contract() -> None:
+    assert multilingual_main() == 0
+
+
+def check_language_profiles() -> None:
+    from nexaloid import Tokenizer, available_languages
+
+    tags = available_languages()
+    for required in ("zh-Hans", "zh-Hant", "ja", "ko", "en", "ar"):
+        assert required in tags, (required, tags)
+    assert len(tags) >= 19, tags
+
+    # An engine bound to a spaced-script profile treats finished words as atomic.
+    english = Tokenizer(language="en")
+    try:
+        assert english.language == "en"
+        assert [token.text for token in english.tokenize("don't 3.14 New York")] == [
+            "don't",
+            "3.14",
+            "New",
+            "York",
+        ]
+    finally:
+        english.close()
+
+    # The default remains the Chinese profile, and its segmentation is unchanged.
+    default = Tokenizer()
+    try:
+        assert default.language == "zh-Hans"
+        assert [token.text for token in default.tokenize("南京市长江大桥")] == ["南京市", "长江大桥"]
+    finally:
+        default.close()
+
+    # An unknown tag is a configuration error rather than a silent fallback.
+    try:
+        Tokenizer(language="not-a-language")
+    except Exception:  # noqa: BLE001 - the binding raises NexaloidError
+        pass
+    else:
+        raise AssertionError("unknown language tag was accepted")
 
 
 def check_pos_tags() -> None:
@@ -634,6 +718,8 @@ def main() -> int:
         check_real_text_regression,
         check_normalization_offsets,
         check_emoji_offsets,
+        check_language_profiles,
+        check_multilingual_contract,
         check_pos_tags,
         check_del_word_falls_back,
         check_del_word_base_falls_back,
@@ -650,10 +736,13 @@ def main() -> int:
         check_python_entity_artifact_path,
         check_python_hmm_true_enabled,
         check_rust_sys_hmm_artifact_synced,
+        check_bindings,
         check_plugin_integration,
         check_hmm_score_audit,
         check_hmm_real_text_agreement,
         check_rule_audit,
+        check_language_coverage_doc,
+        check_language_golden,
     ]
     failed = 0
     for check in checks:

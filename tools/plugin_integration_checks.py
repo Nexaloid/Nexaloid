@@ -23,6 +23,32 @@ if str(PY_SRC) not in sys.path:
 from nexaloid import Mode, Tokenizer, entity_plugin_config, hmm_plugin_config  # noqa: E402
 
 
+def assert_plugins_switch(tmp_path: Path) -> None:
+    """`enable_plugins=False` keeps plugins loaded but stops them from running."""
+    filter_path = tmp_path / "test_token_filter_plugin.dll"
+    build_lib_plugin(ROOT / "tools" / "test_token_filter_plugin.zig", filter_path)
+
+    baseline = Tokenizer()
+    enabled = Tokenizer(enable_plugins=True)
+    disabled = Tokenizer(enable_plugins=False)
+    try:
+        text = "文档秒"
+        core_only = [token.text for token in baseline.tokenize(text)]
+        enabled.load_plugin(filter_path)
+        disabled.load_plugin(filter_path)
+
+        applied = [token.text for token in enabled.tokenize(text)]
+        skipped = [token.text for token in disabled.tokenize(text)]
+        # Calibrate against the plugin's own effect instead of hard-coding it: the
+        # filter must change something, and switching it off must reproduce the core.
+        assert applied != core_only, "the filter plugin changed nothing; check is stale"
+        assert skipped == core_only, (skipped, core_only)
+    finally:
+        baseline.close()
+        enabled.close()
+        disabled.close()
+
+
 def plugin_name() -> str:
     if sys.platform == "win32":
         return "nexaloid_plugin_demo_candidate.dll"
@@ -108,6 +134,43 @@ def build_lib_plugin(source: Path, out_path: Path) -> None:
     )
 
 
+def assert_char_view(tmp_path: Path) -> None:
+    """ABI v4: the plugin sees a Unicode script and general category per cluster."""
+    plugin_path = tmp_path / "test_char_view_plugin.dll"
+    build_lib_plugin(ROOT / "tools" / "test_char_view_plugin.zig", plugin_path)
+
+    tokenizer = Tokenizer()
+    try:
+        tokenizer.load_plugin(plugin_path)
+        # Mixed scripts: Han, Thai, and Latin. The plugin rejects any non-ASCII
+        # character without a script or any character without a category.
+        for text in ["南京市", "สวัสดี", "abc", "中文 abc 123"]:
+            assert tokenizer.tokenize(text), text
+    finally:
+        tokenizer.close()
+
+
+def assert_pos_tagger(tmp_path: Path) -> None:
+    """A POS tagger plugin overrides the dictionary tags on the final stream."""
+    plugin_path = tmp_path / "test_pos_tagger_plugin.dll"
+    build_lib_plugin(ROOT / "tools" / "test_pos_tagger_plugin.zig", plugin_path)
+
+    tokenizer = Tokenizer()
+    try:
+        # Without the plugin the dictionary supplies PKU tags.
+        assert [token.pos for token in tokenizer.tokenize("南京市长江大桥")] == ["ns", "n"]
+
+        tokenizer.load_plugin(plugin_path)
+        tokens = tokenizer.tokenize("南京市长江大桥")
+        assert [token.pos for token in tokens] == ["NOUN", "NOUN"], [t.pos for t in tokens]
+
+        # Latin tokens take the plugin's other branch.
+        latin = tokenizer.tokenize("abc")
+        assert [token.pos for token in latin] == ["VERB"], [t.pos for t in latin]
+    finally:
+        tokenizer.close()
+
+
 def assert_token_hooks(tmp_path: Path) -> None:
     edge_path = tmp_path / "test_edge_scorer_plugin.dll"
     filter_path = tmp_path / "test_token_filter_plugin.dll"
@@ -117,11 +180,23 @@ def assert_token_hooks(tmp_path: Path) -> None:
     build_lib_plugin(ROOT / "tools" / "test_token_expander_plugin.zig", expander_path)
 
     tsv = tmp_path / "edges.tsv"
-    tsv.write_text("A\t5\nB\t5\nAB\t10\n", encoding="utf-8")
+    # Edge scoring only re-chooses among candidates the segmenter allows. Han text
+    # is an open run, so the scorer can prefer the two-character path there; a
+    # spaced-script word would be an atomic unit instead.
+    tsv.write_text("文\t5\n档\t5\n文档\t10\n", encoding="utf-8")
     tokenizer = Tokenizer(dict_path=tsv)
     try:
         tokenizer.load_plugin(edge_path)
-        assert [token.text for token in tokenizer.tokenize("AB")] == ["A", "B"]
+        assert [token.text for token in tokenizer.tokenize("文档")] == ["文", "档"]
+    finally:
+        tokenizer.close()
+
+    words = tmp_path / "words.tsv"
+    words.write_text("AB\t10\n", encoding="utf-8")
+    tokenizer = Tokenizer(dict_path=words)
+    try:
+        # A locked word is final: the same scorer cannot split it.
+        assert [token.text for token in tokenizer.tokenize("AB")] == ["AB"]
     finally:
         tokenizer.close()
 
@@ -351,6 +426,9 @@ def main() -> int:
             tokenizer.close()
 
         assert_token_hooks(tmp_path)
+        assert_plugins_switch(tmp_path)
+        assert_char_view(tmp_path)
+        assert_pos_tagger(tmp_path)
 
         hmm_plugin_path = tmp_path / hmm_plugin_name()
         test_hmm_plugin()

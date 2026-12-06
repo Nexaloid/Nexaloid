@@ -1,0 +1,80 @@
+#!/usr/bin/env python3
+"""The claims in the document of record still hold.
+
+The "Not yet landed" list had drifted for many rounds: it claimed per-lexicon n-gram policy was
+unimplemented when `addSearchNgrams` had taken `lexiconProfileAt(edge.lexicon)` rounds earlier, and
+claimed domain bundles needed rebuilding for NXDICT3 when they had been rebuilt. Documentation that
+is wrong in the direction of "not done" is worse than no list, because it is where a reader looks
+for what to do next.
+
+Each assertion below corresponds to a sentence in the document. When one starts failing, the
+sentence is what changed, and both should move together.
+
+    python tools/check_documented_state.py
+"""
+
+from __future__ import annotations
+
+import json
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+WORKSPACE = ROOT.parent
+
+
+def check(condition: bool, message: str, problems: list[str]) -> None:
+    print(("ok   " if condition else "FAIL ") + message)
+    if not condition:
+        problems.append(message)
+
+
+def main() -> int:
+    problems: list[str] = []
+
+    # "there is no `*.nxbigram` anywhere in data/"
+    bigrams = list((ROOT / "data").rglob("*.nxbigram"))
+    check(not bigrams, "no bigram matrix ships in data/", problems)
+
+    # "`data/dict/nexaloid.nxdict` is NXDICT3"
+    dictionary = ROOT / "data" / "dict" / "nexaloid.nxdict"
+    magic = dictionary.read_bytes()[:8] if dictionary.is_file() else b""
+    check(magic == b"NXDICT3\x00", f"the compiled dictionary is NXDICT3 ({magic!r})", problems)
+
+    # "Finance ships bundle 2026.12.05 ... ABI-4 providers"
+    finance = WORKSPACE / "NexaloidFinance"
+    release = finance / "releases" / "2026.12.05"
+    manifest = release / "release.json"
+    abi = None
+    if manifest.is_file():
+        data = json.loads(manifest.read_text(encoding="utf-8"))
+        abi = data.get("plugin_abi") or data.get("compat", {}).get("plugin_abi")
+    check(release.is_dir() and abi == 4, f"Finance ships a bundle with plugin_abi 4 (got {abi})", problems)
+
+    # "Legal and Medical have no release bundle ... no data/tasks/entity_{legal,medical}/"
+    for domain in ("Legal", "Medical"):
+        repository = WORKSPACE / f"Nexaloid{domain}"
+        has_release = (repository / "releases").is_dir() and any((repository / "releases").iterdir())
+        entity_tasks = repository / "data" / "tasks" / f"entity_{domain.lower()}"
+        check(
+            not has_release,
+            f"Nexaloid{domain} still has no release bundle",
+            problems,
+        )
+        check(
+            not entity_tasks.is_dir(),
+            f"Nexaloid{domain} still has no entity task data",
+            problems,
+        )
+
+    for problem in problems:
+        print(f"DOC  {problem}")
+    if problems:
+        print("update `NexaloidDocs/multilingual.md` and this check together")
+        return 1
+    print("the documented state matches the tree")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
