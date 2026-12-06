@@ -22,7 +22,14 @@ typedef enum {
     NX_ERR_INTERNAL = 255
 } NxStatus;
 
-/* Search preserves and expands the best path; recall search also exposes explicit candidate edges. */
+/* Search preserves and expands the best path; recall search also exposes explicit
+   candidate edges.
+
+   NX_MODE_FULL returns *every* word-level candidate in the lattice — spans overlap, so
+   the result is not a segmentation. It is the "all possible words" view (what a
+   `cut_all` compatibility mode needs). NX_MODE_ACCURATE is the single best path;
+   NX_MODE_SEARCH adds the best path's n-grams; NX_MODE_RECALL_SEARCH is the superset:
+   all candidates plus n-grams. */
 typedef enum {
     NX_MODE_ACCURATE = 0,
     NX_MODE_FULL = 1,
@@ -37,7 +44,10 @@ typedef enum {
     NX_SOURCE_DOMAIN_DICT = 3,
     NX_SOURCE_RULE = 4,
     NX_SOURCE_UNKNOWN = 5,
-    NX_SOURCE_PLUGIN = 6
+    NX_SOURCE_PLUGIN = 6,
+    /* A unit the segmenter already decided: a locked word in a space-delimited
+       script (including emoji sequences) that the lexicon may not re-cut. */
+    NX_SOURCE_BOUNDARY = 7
 } NxSource;
 
 /* Built-in rule ids for nx_set_rule_config. */
@@ -58,22 +68,48 @@ typedef enum {
 #define NX_MAX_RULES_JSON_BYTES (1024u * 1024u)
 #define NX_MAX_BATCH_THREADS 64u
 
+/* Threading contract.
+
+   The engine carries a readers-writer lock, so these calls are safe:
+
+     - any number of tokenize calls on one engine at the same time, and
+     - one loader running while other threads tokenize.
+
+   A loader (`nx_load_lexicon_dict`, `nx_load_language_pack`, `nx_load_plugin`,
+   `nx_engine_add_lexicon`, `nx_add_word`, the bigram setters) takes the lock exclusively, so
+   a tokenize call sees either the state before it or the state after it, never a
+   half-installed dictionary. Two loaders at once are serialised rather than rejected.
+
+   Freeing an engine while another thread uses it is still caller error, and so is using an
+   engine from a callback of another engine that holds the lock in the same thread.
+
+   Engine construction: an NXDICT dictionary is mapped read-only rather than parsed, on Windows
+   and on POSIX alike, so a Chinese engine commits about 0.1 MB of private memory and constructs
+   in ~35 ms; its 78 MB of dictionary pages are file-backed and shared by every engine in the
+   process. If the platform or the file refuses a mapping, the dictionary is parsed instead —
+   same results, ~190 MB and ~70 ms — so the cost is a performance property, never correctness.
+   One engine used from many threads is the intended model on every platform; the lock above is
+   what makes it safe, and one engine per thread is never the right shape.
+   Languages without a bundled dictionary construct in well under a millisecond.
+
+   Everything here is a C ABI function, so the calling convention and status codes are the
+   whole contract. */
+
 /* Engine configuration. String pointers are owned by the caller and read during init only. */
 typedef struct {
     /* Main dictionary path. The loader accepts UTF-8 text and NXDICT files. */
     const char *dict_path;
     /* User dictionary path, loaded as an overlay into the native trie. */
     const char *user_dict_path;
-    /* Reserved switch; HMM is not implemented yet. */
-    uint32_t enable_hmm;
-    /* Reserved switch for future core normalization. */
-    uint32_t enable_normalization;
-    /* Reserved compatibility switch; plugins are loaded explicitly. */
+    /* Apply loaded plugins. Set to 1. A zero-initialised NxConfig disables them, so
+       every binding sets this explicitly. When 0 the plugins stay loaded but never run,
+       so the output is exactly what the core alone produces — use it for
+       reproducibility, or to compare a plugin's effect against the baseline. */
     uint32_t enable_plugins;
     /* Preserve pure whitespace tokens in accurate/full modes. Default 0 keeps search/RAG-friendly filtering. */
     uint32_t preserve_whitespace;
     /* ABI extension slots; consume these before changing struct size. */
-    uint32_t reserved[5];
+    uint32_t reserved[7];
     /* Optional domain dictionary path; entries are emitted as NX_SOURCE_DOMAIN_DICT.
        Kept at the tail so the legacy struct size and field offsets stay stable. */
     const char *domain_dict_path;
@@ -84,7 +120,10 @@ typedef struct {
     /* UTF-8 byte offsets, half-open range [start_byte, end_byte). */
     uint32_t start_byte;
     uint32_t end_byte;
-    /* Unicode codepoint offsets, half-open range [start_char, end_char). */
+    /* Extended-grapheme-cluster offsets, half-open range [start_char, end_char).
+       One unit is one user-perceived character: a Han ideograph, a kana, a Thai
+       base plus its vowel/tone marks, a Devanagari conjunct, or an emoji sequence.
+       In pure CJK/Latin text this equals the codepoint count. */
     uint32_t start_char;
     uint32_t end_char;
     /* Dictionary word id; rule and unknown tokens may use 0. */
@@ -95,6 +134,10 @@ typedef struct {
     uint16_t source;
     /* Source-specific metadata: custom-rule 1-based index, plugin subtype, or 0 when unused. */
     uint16_t flags;
+    /* Writing system of the token's first cluster; resolve with nx_script_name().
+       Occupies what used to be struct padding, so the size and every other offset
+       are unchanged. Emoji and punctuation report Common. */
+    uint16_t script;
     /* Decoder score. Larger is better. */
     float score;
 } NxToken;
@@ -134,9 +177,169 @@ int nx_core_satisfies(const char *required);
    The static string must not be freed. */
 const char *nx_pos_tag_name(uint16_t pos_id);
 
+/* Return the UCD Script name for an NxPluginChar.script value ("Han", "Latin",
+   "Devanagari", ...), or NULL when out of range. Static string. */
+const char *nx_script_name(uint16_t script);
+
+/* Stable POS id for a dictionary tag, or 0 when unknown. Both the PKU namespace
+   ("n", "nr", ...) and Universal Dependencies ("NOUN", "VERB", ...) resolve,
+   because the two share one id space; nameOf() accepts either id. */
+uint16_t nx_pos_tag_id(const char *tag);
+
+/* Return the UCD General_Category name for an NxPluginChar.category value
+   ("Ll", "Nd", "Mn", ...), or NULL when out of range. Static string. */
+const char *nx_category_name(uint16_t category);
+
 /* Create an engine. On success, callers must release it with nx_engine_free.
-   Configuration strings are borrowed only for this call. */
+   Configuration strings are borrowed only for this call. The engine uses the
+   default language profile (zh-Hans). */
 NxStatus nx_engine_new(const NxConfig *config, NxEngine **out_engine);
+
+/* Create an engine bound to a language profile, given its BCP 47 tag ("en", "ja",
+   "zh-Hant", ...). An unknown tag returns NX_STATUS_INVALID_CONFIG rather than
+   silently falling back, because the wrong profile yields wrong segmentation
+   instead of an error. A NULL or empty tag is refused for the same reason: this
+   call does not default, `nx_engine_new` is the default engine, and the diagnostic
+   says which of the two mistakes was made.
+
+   The profile decides how text is folded, how units may be cut, and how search
+   expands. The lexicon loaded into the engine must have been built with the same
+   fold as the profile; a raw-codepoint dictionary pairs with a profile whose fold
+   is the identity. */
+NxStatus nx_engine_new_with_profile(const NxConfig *config, const char *profile_tag, NxEngine **out_engine);
+
+/* Number of language profiles compiled into this build. */
+uint32_t nx_profile_count(void);
+
+/* BCP 47 tag of the profile at index, or NULL when out of range. The string is
+   static and must not be freed. */
+const char *nx_profile_tag_at(uint32_t index);
+
+/* BCP 47 tag of the profile an engine was created with, or NULL. Static string. */
+const char *nx_engine_profile_tag(NxEngine *engine);
+
+/* Add a lexicon that claims the scripts of `profile_tag`; the index is written to
+   `out_index` when non-NULL. Index 0 is the primary lexicon (the one configured
+   through NxConfig), which applies to every script; added lexicons start at 1.
+
+   A lexicon only produces candidates inside runs of the scripts it claims, so one
+   engine can hold, for example, a Chinese and an English lexicon at once. Both
+   sides fold with their own profile, and each dictionary must have been built with
+   that profile's fold. */
+NxStatus nx_engine_add_lexicon(NxEngine *engine, const char *profile_tag, uint32_t *out_index);
+
+/* Load a dictionary into lexicon `index`.
+   `kind` selects the slot: 0 = base, 1 = user, 2 = domain. */
+NxStatus nx_load_lexicon_dict(NxEngine *engine, uint32_t index, const char *path, uint32_t kind);
+
+/* Sentence boundaries (UAX #29 §6.8), reported as byte ranges through a callback.
+
+   Sentence splitting needs no engine or dictionary, so it is a free function. Every
+   span is `[start_byte, end_byte)` in input-byte order and they tile the text. The
+   rules are script-neutral: Latin abbreviations (`e.g.`), CJK full stops, and Arabic
+   question marks all work. Invalid UTF-8 fails without invoking the callback. */
+typedef void (*NxSentenceCallback)(uint32_t start_byte, uint32_t end_byte, void *user_data);
+
+NxStatus nx_split_sentences(const uint8_t *text, size_t text_len, NxSentenceCallback callback, void *user_data);
+
+/* Create an engine whose primary language is defined by a JSON profile.
+
+   `nx_engine_new_with_profile` can only select compiled profiles; this is how a
+   language that exists only as data becomes an engine's primary language — its
+   segmentation policy, folding, unknown-word strategy, and search expansion. The JSON
+   has the same shape `nx_load_profile` accepts. On failure `*out_engine` stays NULL. */
+NxStatus nx_engine_new_from_profile(
+    const NxConfig *config,
+    const uint8_t *json,
+    size_t json_len,
+    NxEngine **out_engine);
+
+/* BCP 47 tag of the profile this engine resolves for `script_id`.
+
+   `NxToken.script` reports a token's writing system; this reports the language
+   policy that system falls under for this engine, including a profile a language
+   pack registered. Returns NULL when the id is out of range.
+
+   A script no profile claims resolves to "und" rather than to an invented tag, and
+   its text still tokenizes: the tokens partition the input and each carries its
+   script, cut at grapheme-cluster (or locked-run) granularity instead of at words.
+   `load_profile` or a language pack is what turns that into word segmentation. */
+const char *nx_engine_profile_tag_for_script(NxEngine *engine, uint16_t script_id);
+
+/* Number of lexicons attached to the engine, including the primary one. */
+uint32_t nx_engine_lexicon_count(NxEngine *engine);
+
+/* Load a language profile from JSON and register it on the engine.
+
+   Compiled profiles cover the languages the build ships; this lets a pack define
+   its own policy. The profile is registered under its tag and takes precedence over
+   compiled profiles for the scripts it claims, while the engine's primary profile
+   still wins for its own scripts. The JSON is the same shape a pack's
+   `profile.json` uses:
+
+     {"tag":"xx-Latn","name":"Example","scripts":["latin"],
+      "segmentation":"boundary", "unknown":"run",
+      "fold":{"form":"nfkc","case_fold":true},
+      "ngrams":{"enabled":false}}
+
+   `segmentation` is lattice | boundary | inner, `unknown` is single | run | model,
+   `fold.form` is none | nfc | nfkc. Unknown script names and enum values are
+   rejected. */
+NxStatus nx_load_profile(NxEngine *engine, const uint8_t *json, size_t json_len);
+
+/* Number of profiles registered at runtime on this engine. */
+uint32_t nx_engine_profile_count(NxEngine *engine);
+
+/* BCP 47 tag of runtime profile `index`, or NULL when out of range. */
+const char *nx_engine_profile_tag_at(NxEngine *engine, uint32_t index);
+
+/* Load a language pack directory.
+
+   A pack is `pack.json` plus the files it names:
+
+     {"tag":"ja", "version":"1.0.0",
+      "dict":"lexicon.nxdict", "dict_sha256":"...",
+      "bigram":"connection.f32", "bigram_rows":N, "bigram_cols":M}
+
+   The tag must resolve to a profile compiled into this build; the pack's lexicon
+   must have been folded with that profile's fold (NXDICT4 declares it, and a
+   mismatch is rejected). The lexicon is installed script-scoped, so loading an
+   English pack into a Chinese engine does not disturb Chinese segmentation. A
+   `bigram` file is raw little-endian float32, row-major, `rows * cols` values, and
+   replaces the engine's connection matrix.
+
+   `options_json` selects the token source the pack's lexicon reports:
+
+     {"kind": "base" | "domain" | "user"}      // default "base"
+
+   A pack that ships a domain dictionary should say `domain` so its tokens are
+   distinguishable from the base lexicon. An unknown kind is rejected. */
+NxStatus nx_load_language_pack(NxEngine *engine, const char *pack_dir, const char *options_json);
+
+/* Attach connection costs indexed by POS class, or clear them with `costs == NULL`.
+
+   `costs` is row-major `rows * cols`; entry [left][right] is added when a word
+   whose pos_id is `left` is followed by one whose pos_id is `right`. Values are
+   scores: larger makes the transition more likely. Class 0 covers rule and unknown
+   edges. Without a table the decoder uses the unigram fast path.
+
+   `cost_count` is the length of the buffer and must be at least `rows * cols`,
+   which is what the call reads. It is checked: a buffer that is too short is
+   refused with a message naming both numbers, instead of being read past its end.
+   Passing more than `rows * cols` is allowed and ignored. Dimensions above 65535 or
+   zero are refused, and a non-finite cost is refused by index. */
+NxStatus nx_set_bigram_matrix(
+    NxEngine *engine, const float *costs, size_t cost_count, uint32_t rows, uint32_t cols);
+
+/* Attach connection costs scoped to the scripts of `profile_tag`, or clear that
+   scope with `costs == NULL`.
+
+   A scoped matrix wins over the engine-wide one for transitions whose tokens are
+   written in those scripts, so a Japanese pack and a Chinese lexicon can carry
+   different tables inside one engine. Two scopes may not overlap. */
+NxStatus nx_set_bigram_matrix_for(
+    NxEngine *engine, const char *profile_tag, const float *costs, size_t cost_count,
+    uint32_t rows, uint32_t cols);
 
 /* Free an engine. NULL is allowed. The caller must ensure no operation is in
    progress on the engine. */
@@ -353,7 +556,16 @@ NxStatus nx_add_word(
 );
 
 /* Return a static error string. Callers must not free it. */
+/* Human-readable message for a status code, e.g. "invalid config". Static storage. */
 const char *nx_status_message(NxStatus status);
+
+/* Why the last call **on this thread** failed, or "" when it did not.
+
+   Statuses say what class of failure happened; this says which dictionary fold did not
+   match, which pack file failed its hash, which plugin could not be loaded. It is
+   thread-local like `errno`, so two threads sharing an engine never see each other's
+   message. Read it immediately after the failing call. */
+const char *nx_last_error(void);
 
 #ifdef __cplusplus
 }
