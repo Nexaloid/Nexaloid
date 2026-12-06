@@ -58,7 +58,7 @@ jobs:
           cp libnexaloid_plugin_entity_bmes.so core/zig-out/lib/nexaloid_plugin_entity_bmes.so
         shell: bash
       - name: Run regression checks
-        run: python tools/regression_checks.py
+              - name: Compile the derived dictionary\n        run: python tools/nxdict_builder.py data/dict/nexaloid.tsv data/dict/nexaloid.nxdict\n      run: python tools/regression_checks.py
       - name: Run plugin integration checks
         run: python tools/plugin_integration_checks.py
 

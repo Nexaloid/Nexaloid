@@ -73,6 +73,13 @@ def is_current(artifact: Path, version: bytes) -> bool:
     return version in artifact.read_bytes()
 
 
+def state(artifact: Path, version: bytes) -> str:
+    """`current`, `STALE`, or `absent` — a cache that was never staged is not out of date."""
+    if not artifact.is_file():
+        return "absent"
+    return "current" if version in artifact.read_bytes() else "STALE"
+
+
 def plugin_suffix(crate: str) -> str:
     return ".dll" if crate.startswith("windows") else ".so"
 
@@ -157,9 +164,9 @@ def report(version: bytes) -> int:
             "libnexaloid.dylib" if crate.startswith("darwin") else "libnexaloid.so"
         )
         artifact = shim_artifact(crate, name)
-        current = is_current(artifact, version)
-        print(f"{'current' if current else 'STALE':8} {crate:15} {artifact.name}")
-        if not current:
+        verdict = state(artifact, version)
+        print(f"{verdict:8} {crate:15} {artifact.name}")
+        if verdict == "STALE":
             stale += 1
     return stale
 
