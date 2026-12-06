@@ -8,6 +8,52 @@ It is designed for workloads that need correctness, throughput, and cross-langua
 
 ---
 
+## Languages
+
+Nineteen language profiles ship in the core. A profile decides how text is folded, how units may be
+cut, which unknown-word strategy applies, and how search expands — so the same binary behaves
+correctly for each of these without a separate build:
+
+| tag | writing system | note |
+|---|---|---|
+| `zh-Hans` | Han | dictionary, full segmentation |
+| `zh-Hant` | Han | dictionary, traditional forms routed through the same fold |
+| `ja` | Han, Kana | dictionary; kana runs follow the Japanese boundary policy |
+| `ko` | Hangul | dictionary; Hangul syllables are kept whole |
+| `th` | Thai | **no lexicon in this release** — segments at the grapheme cluster |
+| `km` | Khmer | **no lexicon in this release** — cluster segmentation |
+| `lo` | Lao | **no lexicon in this release** — cluster segmentation |
+| `my` | Myanmar | **no lexicon in this release** — cluster segmentation |
+| `en` | Latin | contractions and decimals stay atomic |
+| `de` `fr` `es` `vi` `tr` | Latin | per-language folding, including Turkish dotted/dotless `i` |
+| `ru` | Cyrillic | words kept whole |
+| `el` | Greek | words kept whole |
+| `ar` | Arabic | harakat and ligatures stay with their base |
+| `he` | Hebrew | words kept whole |
+| `hi` | Devanagari | conjuncts are never split |
+
+Anything **outside** those nineteen still tokenizes. The tokens partition the input, each carries its
+`script_name`, and `language_of` reports **`und`** rather than inventing a tag:
+
+```python
+from nexaloid import Tokenizer
+
+engine = Tokenizer(preserve_whitespace=True)
+try:
+    sample = "გამარჯობა მსოფლიო"
+    tokens = engine.tokenize(sample)
+    assert "".join(token.text for token in tokens) == sample
+    assert all(token.script_name for token in tokens)
+    assert engine.language_of(tokens[0]) == "und"
+finally:
+    engine.close()
+```
+
+A language pack (`load_language_pack`) or a runtime profile (`load_profile`) is what turns cluster
+segmentation into word segmentation without rebuilding the core.
+
+---
+
 ## What Nexaloid Is
 
 - A dictionary-based Chinese segmentation engine using a double-array trie and Viterbi decoding
@@ -19,6 +65,20 @@ It is designed for workloads that need correctness, throughput, and cross-langua
 ---
 
 ## Quick Start
+
+### Install
+
+| registry | package | command |
+|---|---|---|
+| PyPI | `nexaloid` | `pip install nexaloid` (pulls `nexaloid-data`) |
+| npm | `@nexaloid/nexaloid` | `npm install @nexaloid/nexaloid` |
+| crates.io | `nexaloid` | `cargo add nexaloid` |
+| Go modules | `github.com/Nexaloid/Nexaloid/bindings/go` | `go get github.com/Nexaloid/Nexaloid/bindings/go@v1.0.0` |
+| native SDK | C, C++, Zig | download a `nexaloid-core-<version>-<platform>.zip` from [Releases](https://github.com/Nexaloid/Nexaloid/releases) |
+
+The current release is **2026.1202.9**. Every published artefact for a release carries the same
+version, and a tag is what publishes them: pushing `core-v<version>` runs the packaging pipeline,
+which is why the GitHub Release, PyPI, npm and crates.io never drift apart.
 
 ### Python
 
@@ -152,6 +212,16 @@ holding `dict/`, `hmm/` and `entity/`.
 | **Rust** | `Tokenizer::new_default()` loads the bundled `nexaloid.nxdict` |
 | **C++** | `Tokenizer(NxConfig{})` does not auto-load a dictionary; set `dict_path` explicitly |
 | **Go** | `New("")` does not auto-load a dictionary; pass a path or use `NewWithOptions` |
+
+### On-disk layout
+
+The binary format is `NXDICT4`. Its magic carries the version, so a reader never guesses: the tables
+after the header start on **eight-byte boundaries**, which the loader checks rather than assumes.
+That matters because v3 placed the first table at byte 22 — reading it through an aligned slice is
+undefined behaviour, tolerated by x86 and a `SIGBUS` on ARMv7, which is exactly how it was found.
+A misaligned file is now refused with an error instead of being read.
+
+
 
 ---
 

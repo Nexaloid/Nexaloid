@@ -8,6 +8,48 @@ Nexaloid 是一个中文分词运行时。核心用 Zig 实现，提供稳定的
 
 ---
 
+## 支持的语言
+
+核心内置十九个语言 profile。profile 决定文本如何折叠、单元如何切分、未知词采用什么策略、搜索如何扩展——所以同一个二进制对下列语言都能正确工作，无需分别构建：
+
+| tag | 书写系统 | 说明 |
+|---|---|---|
+| `zh-Hans` | 汉字 | 词典，完整分词 |
+| `zh-Hant` | 汉字 | 词典，繁体经由同一折叠 |
+| `ja` | 汉字、假名 | 词典；假名连段按日文边界策略 |
+| `ko` | 谚文 | 词典；谚文音节保持完整 |
+| `th` | 泰文 | **本版本无词典** —— 按字素簇切分 |
+| `km` | 高棉文 | **本版本无词典** —— 按簇切分 |
+| `lo` | 老挝文 | **本版本无词典** —— 按簇切分 |
+| `my` | 缅甸文 | **本版本无词典** —— 按簇切分 |
+| `en` | 拉丁 | 缩写与小数保持原子 |
+| `de` `fr` `es` `vi` `tr` | 拉丁 | 逐语言折叠，含土耳其有点/无点 `i` |
+| `ru` | 西里尔 | 词保持完整 |
+| `el` | 希腊 | 词保持完整 |
+| `ar` | 阿拉伯 | 音符与连字随基字 |
+| `he` | 希伯来 | 词保持完整 |
+| `hi` | 天城文 | 连字绝不拆开 |
+
+这十九种之外**仍然可以分词**：token 划分输入、各自带 `script_name`、`language_of` 报告 **`und`** 而不会编造标签：
+
+```python
+from nexaloid import Tokenizer
+
+engine = Tokenizer(preserve_whitespace=True)
+try:
+    sample = "გამარჯობა მსოფლიო"
+    tokens = engine.tokenize(sample)
+    assert "".join(token.text for token in tokens) == sample
+    assert all(token.script_name for token in tokens)
+    assert engine.language_of(tokens[0]) == "und"
+finally:
+    engine.close()
+```
+
+语言包（`load_language_pack`）或运行时 profile（`load_profile`）可以把簇级切分变成词级切分，无需重建核心。
+
+---
+
 ## Nexaloid 是什么
 
 - 基于词典的中文分词引擎，使用双数组 trie 和 Viterbi 解码
@@ -19,6 +61,18 @@ Nexaloid 是一个中文分词运行时。核心用 Zig 实现，提供稳定的
 ---
 
 ## 快速开始
+
+### 安装
+
+| 注册表 | 包 | 命令 |
+|---|---|---|
+| PyPI | `nexaloid` | `pip install nexaloid`（会一并安装 `nexaloid-data`） |
+| npm | `@nexaloid/nexaloid` | `npm install @nexaloid/nexaloid` |
+| crates.io | `nexaloid` | `cargo add nexaloid` |
+| Go modules | `github.com/Nexaloid/Nexaloid/bindings/go` | `go get github.com/Nexaloid/Nexaloid/bindings/go@v1.0.0` |
+| 原生 SDK | C、C++、Zig | 从 [Releases](https://github.com/Nexaloid/Nexaloid/releases) 下载 `nexaloid-core-<version>-<platform>.zip` |
+
+当前版本是 **2026.1202.9**。同一版本下所有产物版本一致，而发布由标签驱动：推送 `core-v<版本>` 即运行打包流水线——GitHub Release、PyPI、npm 与 crates.io 因此不会彼此漂移。
 
 ### Python
 
@@ -144,6 +198,11 @@ print(tokenizer.lcut("中文 English\t混排\n第二行"))
 | **Rust** | `Tokenizer::new_default()` 加载内置 `nexaloid.nxdict` |
 | **C++** | `Tokenizer(NxConfig{})` 不自动加载词典，需显式设置 `dict_path` |
 | **Go** | `New("")` 不自动加载词典，需传入路径或使用 `NewWithOptions` |
+
+### 磁盘布局
+
+二进制格式为 `NXDICT4`，magic 自带版本，读取方不必猜：头部之后的各个表都从**八字节边界**开始，加载器会校验而不是假定。这一点很重要——v3 把第一张表放在第 22 字节，用对齐切片去读它属于未定义行为：x86 容忍，ARMv7 抛 `SIGBUS`，正是这样被发现的。现在遇到不对齐的文件会报错拒绝，而不是硬读。
+
 
 ---
 
@@ -596,3 +655,12 @@ python tools\benchmark.py -n 1000
 | riscv64 |
 
 Python 和 npm 包仅覆盖其 pipeline 中实际构建并测试的平台。Rust 使用更细粒度的平台专用 native crate（如 `nexaloid-sys-linux-x64`），以符合 crates.io 大小限制。
+
+---
+
+## 文档
+
+- **[Wiki](https://github.com/Nexaloid/Nexaloid/wiki)** —— 快速上手、语言矩阵、模式语义、词典格式与发布流程。
+- **`multilingual_guide.md`** —— 带可运行示例的长篇指南。
+- **[Releases](https://github.com/Nexaloid/Nexaloid/releases)** —— SDK 归档，以及每个版本所依据的验证证据。
+- **`AGENTS.md`** —— 本项目对自己施加的门禁契约：检查必须能失败、不得修改它所观察的对象、必须说清原因、且必须能在同一时刻被跑两遍。

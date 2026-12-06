@@ -1,0 +1,55 @@
+name: Publish wiki
+
+# The wiki content lives in `wiki/` so it is versioned and reviewed with the code. GitHub keeps the
+# wiki itself in a separate repository that only exists once a first page has been saved in the web
+# interface, so this workflow says that plainly instead of failing with a 404 nobody can act on.
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - "wiki/**"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  publish:
+    name: Sync wiki pages
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+
+      - name: Mirror wiki pages
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          remote="https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.wiki.git"
+
+          if ! git ls-remote "$remote" >/dev/null 2>&1; then
+            echo "::notice title=Wiki not initialised::The wiki repository does not exist yet."
+            echo "Open https://github.com/${GITHUB_REPOSITORY}/wiki and save one page; the next run"
+            echo "of this workflow will publish everything in wiki/."
+            exit 0
+          fi
+
+          work="$(mktemp -d)"
+          git clone --depth 1 "$remote" "$work"
+          # Remove the old pages but keep the repository itself, so deletions propagate.
+          find "$work" -maxdepth 1 -name '*.md' -delete
+          cp wiki/*.md "$work"/
+
+          cd "$work"
+          git -c user.name="github-actions[bot]" \
+              -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
+              add -A
+          if git diff --cached --quiet; then
+            echo "the wiki already matches wiki/"
+            exit 0
+          fi
+          git commit -q -m "docs(wiki): sync from ${GITHUB_SHA:0:12}"
+          git push -q origin HEAD
+          echo "published $(ls -1 ./*.md | wc -l) page(s)"
