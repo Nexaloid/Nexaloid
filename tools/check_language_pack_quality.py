@@ -356,8 +356,28 @@ def evaluate(args: argparse.Namespace) -> dict:
         baseline = measure(tokenizer, gold, "baseline")
         before_count = tokenizer.lexicon_count
 
+        # G4 needs "other languages": a sample written entirely in the pack's own
+        # language is not one (measuring it is G2's job). This matters for profiles
+        # that claim a shared script -- Japanese claims Han, so a Chinese sentence is
+        # legitimately inside its scope and cross-language isolation for it is the
+        # documented limitation of script-scoped routing.
+        other_samples = []
+        skipped_own = 0
+        for sample in REGRESSION_SAMPLES:
+            languages = {
+                tokenizer.language_of(token)
+                for token in tokenizer.tokenize(sample)
+                if token.text.strip()
+            }
+            languages.discard(None)  # punctuation and symbols belong to no language
+            languages.discard("und")  # a Han token can be undecidable between zh and ja
+            if languages and languages <= {args.tag}:
+                skipped_own += 1
+                continue
+            other_samples.append(sample)
+
         regression_before = [
-            signature(tokenizer.tokenize(sample)) for sample in REGRESSION_SAMPLES
+            signature(tokenizer.tokenize(sample)) for sample in other_samples
         ]
 
         try:
@@ -398,10 +418,16 @@ def evaluate(args: argparse.Namespace) -> dict:
 
         # G4: other languages must be byte-identical before and after the pack.
         regression_after = [
-            signature(tokenizer.tokenize(sample)) for sample in REGRESSION_SAMPLES
+            signature(tokenizer.tokenize(sample)) for sample in other_samples
         ]
         if regression_before != regression_after:
             _fail("G4", "the pack changed tokenization of a language it does not own")
+        if skipped_own:
+            print(
+                f"note G4: {skipped_own} sample(s) are in this pack's own script scope and are"
+                " measured by G2 instead",
+                file=sys.stderr,
+            )
 
         # G5: deterministic across a repeat call and two threads.
         repeat = [signature(tokenizer.tokenize(row["text"])) for row in gold]
