@@ -8,20 +8,25 @@ pub const StructuredMatch = struct {
     end: usize,
 };
 
-pub fn structuredMatch(chars: []const types.NxChar, start: usize) ?StructuredMatch {
+pub fn structuredMatch(chars: []const types.NxChar, start: usize, split_terms: bool) ?StructuredMatch {
     if (urlEnd(chars, start)) |end| return .{ .rule = .url, .end = end };
     if (emailEnd(chars, start)) |end| return .{ .rule = .email, .end = end };
     if (timestampEnd(chars, start)) |end| return .{ .rule = .timestamp, .end = end };
     if (windowsPathEnd(chars, start)) |end| return .{ .rule = .windows_path, .end = end };
     if (ipv6End(chars, start)) |end| return .{ .rule = .ipv6, .end = end };
-    if (numberUnitEnd(chars, start)) |end| return .{ .rule = .number_unit, .end = end };
+    if (numberUnitEnd(chars, start, split_terms)) |end| return .{ .rule = .number_unit, .end = end };
     if (marketDayEnd(chars, start)) |end| return .{ .rule = .market_day, .end = end };
     return null;
 }
 
-pub fn isAsciiTermChar(ch: types.NxChar) bool {
+/// Characters that may appear inside one ASCII term.
+///
+/// `split_terms` (English treebanks) ends a term at punctuation, so only the period
+/// survives, for abbreviations and decimals.
+pub fn isAsciiTermChar(ch: types.NxChar, split_terms: bool) bool {
     return isAlnum(ch) or switch (ch.codepoint) {
-        '.', '-', '_', '+', '#', '/' => true,
+        '.' => true,
+        '-', '_', '+', '#', '/' => !split_terms,
         else => false,
     };
 }
@@ -87,12 +92,14 @@ fn ipv6End(chars: []const types.NxChar, start: usize) ?usize {
     return end;
 }
 
-fn numberUnitEnd(chars: []const types.NxChar, start: usize) ?usize {
+fn numberUnitEnd(chars: []const types.NxChar, start: usize, split_terms: bool) ?usize {
     if (chars[start].char_class != .digit) return null;
     var end = start;
     while (end < chars.len and (chars[end].char_class == .digit or chars[end].codepoint == '.')) : (end += 1) {}
     if (end == start) return null;
-    if (end < chars.len and chars[end].codepoint == '%') return end + 1;
+    // English treebanks write `85` and `%` as two tokens, so the percent sign ends the
+    // number instead of joining it.
+    if (end < chars.len and chars[end].codepoint == '%') return if (split_terms) null else end + 1;
     const unit_start = end;
     while (end < chars.len and chars[end].char_class == .latin) : (end += 1) {}
     return if (end > unit_start) end else null;

@@ -1875,7 +1875,16 @@ const SegmentIter = struct {
             if (end < self.codepoints.len and !self.cluster_starts[end]) continue;
             clusters += 1;
             const last = self.codepoints[end - 1];
-            if (isSegmentBoundary(last)) break;
+            if (isSegmentBoundary(last)) {
+                // A run of the same punctuation is one token in the gold (`!!!`, `---`,
+                // `...`); cutting after the first character would tokenize each one in
+                // its own chunk, and no rule can then join them back.
+                while (end < self.codepoints.len and self.codepoints[end] == last) {
+                    end += 1;
+                    clusters += 1;
+                }
+                break;
+            }
             if (clusters >= max_segment_chars) {
                 if (last_space_end) |cut| end = cut;
                 break;

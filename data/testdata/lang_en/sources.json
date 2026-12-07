@@ -1,0 +1,26 @@
+{
+  "schema": "nexaloid.testdata.sources.v1",
+  "tag": "en",
+  "note": "Boundary-segmented language: there is no lexicon, so the gold measures the core rule layer (sentence punctuation, hyphens, percent signs, abbreviation periods, repeated punctuation runs). Multi-word tokens stay whole (UD expands don't into do + n't in the syntax layer; a surface tokenizer emits don't).",
+  "sources": [
+    {
+      "id": "ud-english-ewt",
+      "title": "Universal Dependencies English EWT treebank",
+      "url": "https://github.com/UniversalDependencies/UD_English-EWT",
+      "license": "CC-BY-SA-4.0",
+      "role": "gold",
+      "split": {
+        "dev": "en_ewt-ud-dev.conllu",
+        "test": "en_ewt-ud-test.conllu"
+      },
+      "sentences": {
+        "dev": 2001,
+        "test": 2077
+      },
+      "sha256": {
+        "dev": "04e71b83adbca38f9fe9fa611546e3f8a61652a26258fe2f344df4bea931d6f1",
+        "test": "b9250e2e6533ef98cab149eb5b2a82554782dd7dae65ff382ad6997468300c87"
+      }
+    }
+  ]
+}

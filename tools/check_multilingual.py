@@ -649,7 +649,9 @@ def check_writing_systems() -> None:
          ["👨\u200d👩\u200d👧\u200d👦", "good"], None),
         ("zh-Hans", None, "iPhone15发布", ["iPhone15", "发布"], None),
         ("zh-Hans", None, "3.14km", ["3.14km"], None),
-        ("en", None, "e-mail 3.5", ["e-mail", "3.5"], None),
+        # English follows the treebank convention: punctuation is its own token, so a
+        # hyphenated compound splits and a decimal number stays whole.
+        ("en", None, "e-mail 3.5", ["e", "-", "mail", "3.5"], None),
         # Thai has no model shipped, so the fallback is cluster level.
         ("th", None, "สวัสดีครับ", ["ส", "วั", "ส", "ดี", "ค", "รั", "บ"], None),
     ]

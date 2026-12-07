@@ -263,12 +263,12 @@ pub fn matchRulesInto(
     chars: []const types.NxChar,
     rule_config: *const rule_matcher.RuleConfig,
     custom_rules: ?*const rule_matcher.CustomRules,
-    letter_runs: rule_matcher.LetterRuns,
+    scope: rule_matcher.RuleScope,
     ctx: anytype,
     comptime emit: anytype,
 ) !void {
     _ = allocator;
-    try rule_matcher.matchAllConfigCustom(chars, rule_config, custom_rules, letter_runs, ctx, emit);
+    try rule_matcher.matchAllConfigCustom(chars, rule_config, custom_rules, scope, ctx, emit);
 }
 
 const Span = struct {

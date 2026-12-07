@@ -542,16 +542,23 @@ pub const Tokenizer = struct {
         // not, because the run's length would then be decided by where its combining
         // marks happen to fall.
         var letter_runs: [lang.script_count]bool = undefined;
+        // ... and whether the primary profile cuts punctuation out of an ASCII term
+        // (English treebanks do; Chinese keeps `7.2%` whole). A fallback script owner
+        // does not get to change the primary profile's policy: a Chinese tokenizer that
+        // embeds `GPT-5.5` must keep it whole even though `en` owns Latin.
+        var split_terms: [lang.script_count]bool = undefined;
+        const primary_splits = self.profile.term_punctuation == .split;
         for (&letter_runs, 0..) |*allowed, index| {
             const owner = self.profileForScript(@enumFromInt(index));
             allowed.* = owner.segmentation == .boundary;
+            split_terms[index] = primary_splits and owner == self.profile;
         }
         try lattice_mod.matchRulesInto(
             scratch,
             cp_chars.items,
             &self.rule_config,
             &self.custom_rules,
-            .{ .allowed = &letter_runs },
+            .{ .allowed = &letter_runs, .split_terms = &split_terms, .split_common = primary_splits },
             &rule_ctx,
             Projection.emit,
         );
@@ -1290,6 +1297,65 @@ test "tokenizer returns viterbi path" {
     try std.testing.expectEqual(@as(u32, 9), tokens.items[0].end_byte);
     try std.testing.expectEqual(@as(u32, 9), tokens.items[1].start_byte);
     try std.testing.expectEqual(@as(u32, 21), tokens.items[1].end_byte);
+}
+
+test "english profile cuts sentence punctuation but keeps abbreviations" {
+    const en = lang.find("en").?;
+    var tokenizer = try Tokenizer.initWithProfile(std.testing.allocator, en);
+    defer tokenizer.deinit();
+
+    const cases = [_]struct { text: []const u8, parts: []const []const u8 }{
+        // Treebanks write the sentence period as its own token.
+        .{ .text = "it.", .parts = &.{ "it", "." } },
+        .{ .text = "2024.", .parts = &.{ "2024", "." } },
+        // An abbreviation keeps its final period.
+        .{ .text = "U.S.", .parts = &.{"U.S."} },
+        .{ .text = "Inc.", .parts = &.{"Inc."} },
+        // Hyphenated compounds split; the hyphen is its own token.
+        .{ .text = "al-Qaeda", .parts = &.{ "al", "-", "Qaeda" } },
+        // A percent sign is not part of the number in this convention.
+        .{ .text = "85%", .parts = &.{ "85", "%" } },
+        .{ .text = "3.5%", .parts = &.{ "3.5", "%" } },
+        // Repeated punctuation and emoticons are one token.
+        .{ .text = "!!!", .parts = &.{"!!!"} },
+        .{ .text = "...", .parts = &.{"..."} },
+        .{ .text = ":)", .parts = &.{":)"} },
+    };
+
+    for (cases) |case| {
+        var tokens = try tokenizer.tokenize(case.text);
+        defer tokens.deinit(std.testing.allocator);
+        var flat: [8][]const u8 = undefined;
+        var count: usize = 0;
+        for (tokens.items) |token| {
+            if (token.start_byte == token.end_byte) continue;
+            flat[count] = case.text[token.start_byte..token.end_byte];
+            count += 1;
+        }
+        try std.testing.expectEqual(case.parts.len, count);
+        for (case.parts, 0..) |expected, index| {
+            try std.testing.expectEqualStrings(expected, flat[index]);
+        }
+    }
+}
+
+test "chinese profile still keeps percent and model names whole" {
+    const zh = lang.find("zh-Hans").?;
+    var tokenizer = try Tokenizer.initWithProfile(std.testing.allocator, zh);
+    defer tokenizer.deinit();
+
+    var tokens = try tokenizer.tokenize("增长7.2%使用GPT-5.5");
+    defer tokens.deinit(std.testing.allocator);
+
+    var saw_percent = false;
+    var saw_model = false;
+    for (tokens.items) |token| {
+        const text = "增长7.2%使用GPT-5.5"[token.start_byte..token.end_byte];
+        if (std.mem.eql(u8, text, "7.2%")) saw_percent = true;
+        if (std.mem.eql(u8, text, "GPT-5.5")) saw_model = true;
+    }
+    try std.testing.expect(saw_percent);
+    try std.testing.expect(saw_model);
 }
 
 test "tokenizer keeps mixed ascii terms as one token" {

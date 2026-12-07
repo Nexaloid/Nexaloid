@@ -1,4 +1,4 @@
-//! Language profiles: the data half of "multilingual".
+﻿//! Language profiles: the data half of "multilingual".
 //!
 //! A profile never contains code. It declares which scripts a language owns, how
 //! its units are allowed to be cut, which folding turns text into a match key,
@@ -39,10 +39,10 @@ pub const UnknownPolicy = enum {
 /// How the clusters of an unknown run are grouped before an edge is emitted.
 ///
 /// `.class` groups by the coarse behaviour class, in which Han, Hiragana, Katakana, and
-/// Hangul all count as "han" — right for Chinese, where a mixed line is still one word
+/// Hangul all count as "han" 鈥?right for Chinese, where a mixed line is still one word
 /// stream. `.script` groups by writing system, which is right for Japanese: a script change
 /// inside a word-less run *is* a morpheme boundary, because the language writes kanji stems
-/// with kana inflection (`東京都` + `は` + `日本` + `の` + `首都` + `であり`).
+/// with kana inflection (`鏉变含閮絗 + `銇痐 + `鏃ユ湰` + `銇甡 + `棣栭兘` + `銇с亗銈奰).
 pub const RunBoundary = enum { class, script };
 
 pub const Fold = struct {
@@ -92,6 +92,19 @@ pub const Ngrams = struct {
     max: u8 = 3,
 };
 
+/// How punctuation inside an ASCII term is cut.
+///
+/// `.attach` keeps the term together, which is what a spaced-script search index
+/// wants: `GPT-5.5`, `U.S.`, `7.2%` stay one key. `.split` follows the tokenisation
+/// convention of English treebanks: punctuation is its own token (`al-Qaeda` ->
+/// `al` `-` `Qaeda`, `it.` -> `it` `.`, `85%` -> `85` `%`), while the abbreviations
+/// that really end in a period (`U.S.`, `Inc.`) keep it, and a repeated punctuation
+/// run (`!!!`, `--`, `...`) is one token.
+pub const TermPunctuation = enum {
+    attach,
+    split,
+};
+
 pub const Profile = struct {
     /// BCP 47 tag. Also the release-bundle directory name. NUL-terminated so it
     /// can be handed to C callers unchanged.
@@ -107,6 +120,8 @@ pub const Profile = struct {
     /// How an unknown run is grouped; see `RunBoundary`.
     run_boundary: RunBoundary = .class,
     ngrams: Ngrams = .{},
+    /// How punctuation inside an ASCII term is treated; see `TermPunctuation`.
+    term_punctuation: TermPunctuation = .attach,
 
     pub fn owns(self: *const Profile, script_value: lookup.Script) bool {
         for (self.scripts) |candidate| {
@@ -153,11 +168,11 @@ pub const Profile = struct {
     /// Fold `codepoints` while keeping every output codepoint tied back to the
     /// source cluster it came from.
     ///
-    /// Lexicon matching runs on the folded stream (so `CAFÉ`, `café`, and the
+    /// Lexicon matching runs on the folded stream (so `CAF脡`, `caf茅`, and the
     /// decomposed form share one key), while rules run on the original stream (a
-    /// case number rule must still see `（`). `Folded.origin` is what maps a match
+    /// case number rule must still see `锛坄). `Folded.origin` is what maps a match
     /// back onto the user's text, so offsets stay exact even when folding expands
-    /// (`ß` -> `ss`) or deletes (`strip_marks`).
+    /// (`脽` -> `ss`) or deletes (`strip_marks`).
     pub fn foldText(self: *const Profile, allocator: std.mem.Allocator, codepoints: []const u32) !Folded {
         var cps: std.ArrayListUnmanaged(u32) = .empty;
         errdefer cps.deinit(allocator);
@@ -407,7 +422,7 @@ fn countClusters(codepoints: []const u32) usize {
 
 /// Case folding with the Turkic dotted/dotless i rules, or the default rules otherwise.
 ///
-/// There used to be two copies of this decision — one here and one in `foldCluster` — and
+/// There used to be two copies of this decision 鈥?one here and one in `foldCluster` 鈥?and
 /// `turkic_case` was implemented in both as "skip case folding", which is the opposite of the
 /// flag: `ISTANBUL` stopped matching `istanbul`. One implementation, called from both paths.
 fn caseFoldInto(
@@ -424,7 +439,7 @@ fn caseFoldInto(
         try unicode.normalize.caseFoldInto(allocator, out, codepoints);
         return;
     }
-    // Turkish and Azerbaijani: U+0130 (İ) lowercases to plain i, U+0049 (I) to dotless ı.
+    // Turkish and Azerbaijani: U+0130 (陌) lowercases to plain i, U+0049 (I) to dotless 谋.
     // Everything else folds normally, so case-insensitive matching still works.
     var single: [1]u32 = undefined;
     for (codepoints) |codepoint| {
@@ -541,12 +556,12 @@ pub const builtin = [_]Profile{
         .segmentation = .lattice,
         .fold = .{ .form = .nfkc, .case_fold = true },
         .unknown = .run,
-        // A script change inside a run is a morpheme boundary in Japanese: 東京都 | は |
-        // 日本 | の | 首都 | であり. Grouping by behaviour class would merge the whole line,
+        // A script change inside a run is a morpheme boundary in Japanese: 鏉变含閮?| 銇?|
+        // 鏃ユ湰 | 銇?| 棣栭兘 | 銇с亗銈? Grouping by behaviour class would merge the whole line,
         // because Han, Hiragana, and Katakana share that class.
         .run_boundary = .script,
         // Search recall: without a lexicon a token is a stem-plus-inflection run, so a query
-        // inside it (東京 in 東京都) would never match. Character n-grams are what Japanese
+        // inside it (鏉变含 in 鏉变含閮? would never match. Character n-grams are what Japanese
         // indexes use when no morphological analyzer is available.
         .ngrams = .{ .enabled = true },
     },
@@ -558,7 +573,7 @@ pub const builtin = [_]Profile{
         .fold = .{ .form = .nfkc, .case_fold = true },
         .unknown = .run,
         // Search recall: Korean search conventionally indexes bigrams, because a query has to
-        // reach inside an eojeol (한국어 in 한국어를) that no lexicon here can split.
+        // reach inside an eojeol (頃滉淡鞏?in 頃滉淡鞏措ゼ) that no lexicon here can split.
         .ngrams = .{ .enabled = true },
     },
     .{
@@ -613,6 +628,10 @@ pub const builtin = [_]Profile{
         .fold = .{ .form = .nfkc, .case_fold = true },
         .unknown = .run,
         .ngrams = .{ .enabled = false },
+        // English treebanks (UD_English-EWT) tokenise punctuation as its own token,
+        // so `it.` is `it` + `.` and `al-Qaeda` is `al` + `-` + `Qaeda`. The
+        // attachment policy would keep both glued and costs ~8 points of boundary F1.
+        .term_punctuation = .split,
     },
     .{
         .tag = "de",
@@ -867,7 +886,7 @@ test "Turkic folding maps the dotted and dotless i the way Turkish does" {
         .fold = .{ .form = .nfc, .case_fold = true },
     };
 
-    // `I` folds to dotless ı under Turkic rules, and to plain i otherwise.
+    // `I` folds to dotless 谋 under Turkic rules, and to plain i otherwise.
     const turkic_dotless = try turkic.matchKey(allocator, &.{0x0049});
     defer allocator.free(turkic_dotless);
     try std.testing.expectEqual(@as(u32, 0x0131), turkic_dotless[0]);
@@ -876,7 +895,7 @@ test "Turkic folding maps the dotted and dotless i the way Turkish does" {
     defer allocator.free(plain_i);
     try std.testing.expectEqual(@as(u32, 0x0069), plain_i[0]);
 
-    // `İ` folds to a single i under Turkic rules; the default fold expands it to i + U+0307.
+    // `陌` folds to a single i under Turkic rules; the default fold expands it to i + U+0307.
     const turkic_capital = try turkic.matchKey(allocator, &.{0x0130});
     defer allocator.free(turkic_capital);
     try std.testing.expectEqual(@as(usize, 1), turkic_capital.len);
@@ -903,7 +922,7 @@ test "match keys fold width, case, and compatibility forms" {
     defer allocator.free(wide);
     try std.testing.expectEqualSlices(u32, &[_]u32{ 'h', 'e' }, wide);
 
-    // Composed and decomposed forms of é share one key.
+    // Composed and decomposed forms of 茅 share one key.
     const composed = try english.matchKey(allocator, &[_]u32{0x00E9});
     defer allocator.free(composed);
     const decomposed = try english.matchKey(allocator, &[_]u32{ 'e', 0x0301 });
