@@ -103,7 +103,12 @@ def status_for(sources: Counter, policy: dict) -> str:
 
 def packs() -> list[tuple[str, Path]]:
     found = []
-    candidates = [ROOT / "langs", ROOT / "data" / "langs", ROOT.parent / "NexaloidThai" / "releases"]
+    candidates = [
+        ROOT / "langs",
+        ROOT / "data" / "langs",
+        ROOT.parent / "NexaloidThai" / "releases",
+        ROOT.parent / "NexaloidJapanese" / "releases",
+    ]
     for directory in candidates:
         if not directory.is_dir():
             continue
