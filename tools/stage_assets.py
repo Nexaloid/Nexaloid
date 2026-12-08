@@ -206,11 +206,19 @@ def stage_python(include_data: bool = True) -> None:
         copy_hmm(pkg / "data/hmm")
         copy_entity(pkg / "data/entity")
     stage_python_data()
+    # The loader prefers `native/<platform-tag>/` when that directory exists (a multi-platform
+    # wheel), so a copy staged only into the flat `native/` is shadowed by an older per-platform
+    # file. Refresh it when it is there; leave other platforms' directories alone.
+    per_platform = pkg / "native" / platform_tag()
     for src in core_libs():
         if src.suffix != ".lib":
             copy_file(src, pkg / "native" / src.name)
+            if per_platform.is_dir():
+                copy_file(src, per_platform / src.name)
     for src in ensure_plugin_libs():
         copy_file(src, pkg / "native" / src.name)
+        if per_platform.is_dir():
+            copy_file(src, per_platform / src.name)
 
 
 def stage_rust_data() -> None:
