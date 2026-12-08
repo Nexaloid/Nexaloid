@@ -39,7 +39,7 @@ profile 能编译，不等于这门语言被测量过。下面是四种有冻结
 | 语言 | 我们的 F1 | 最强外部工具 | 测在哪 |
 |---|---|---|---|
 | 中文 | **0.7931** | jieba 0.7452、pkuseg 0.7450 | UD_Chinese-GSD test |
-| 日文 | **0.9471** | Sudachi C 0.9462（MeCab+UniDic 0.9911 与树库同约定，不作公平对比） | UD_Japanese-GSD test |
+| 日文 | **0.9471** | 与语言包同粒度的 Sudachi C 为 0.9462；Sudachi A 0.9811 与 MeCab+UniDic 0.9911 切得更细 | UD_Japanese-GSD test |
 | 泰文 | **0.8480** | attacut 0.8465 | UD_Thai-PUD test |
 | 英文 | **0.9782** | Moses 0.9567、UAX #29 0.9457 | UD_English-EWT test |
 
@@ -587,7 +587,7 @@ python tools/dict_builder.py --out data/dict/nexaloid.tsv
 python tools/nxdict_builder.py data/dict/nexaloid.tsv data/dict/nexaloid.nxdict
 ```
 
-构建器输出 `NXDICT2` 布局：双数组元数据仍为 `(word_id, score)`，末尾追加按 `word_id - 1` 索引的 `uint16` 词性数组。加载器仍兼容旧 `NXDICT1` 文件，但其 token 的 `pos_id` 为 `0`。
+构建器输出 `NXDICT4` 布局：头部声明折叠方式，每张表都从八字节边界开始，双数组元数据为 `(word_id, score)`，末尾追加按 `word_id - 1` 索引的 `uint16` 词性数组。加载器仍兼容旧 `NXDICT1`、`NXDICT2` 文件，但其 token 的 `pos_id` 为 `0`。
 
 ### 验证 overlay
 

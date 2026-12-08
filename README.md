@@ -42,7 +42,7 @@ families on the same data:
 | language | our F1 | strongest external tool | where it is measured |
 |---|---|---|---|
 | Chinese | **0.7931** | jieba 0.7452, pkuseg 0.7450 | UD_Chinese-GSD test |
-| Japanese | **0.9471** | Sudachi C 0.9462 (MeCab+UniDic 0.9911 shares the treebank's convention) | UD_Japanese-GSD test |
+| Japanese | **0.9471** | Sudachi C 0.9462 at the pack's granularity; Sudachi A 0.9811 and MeCab+UniDic 0.9911 segment finer | UD_Japanese-GSD test |
 | Thai | **0.8480** | attacut 0.8465 | UD_Thai-PUD test |
 | English | **0.9782** | Moses 0.9567, UAX #29 0.9457 | UD_English-EWT test |
 
@@ -650,6 +650,7 @@ The command auto-detects an installed `jieba` package; otherwise pass `--jieba-d
 
 ```powershell
 python tools/nxdict_builder.py data/dict/nexaloid.tsv data/dict/nexaloid.nxdict
+```
 
 The compiled dictionary is not committed: it is 78 MB, derived and deterministic, so it was
 costing 148 MB of history for two revisions. `tools/stage_assets.py` compiles it from
@@ -659,9 +660,10 @@ sources, format documentation and release artifacts live in
 `python tools/sync_to_checkout.py --nexaloid ../Nexaloid` there places a prebuilt copy in this
 checkout when you would rather not spend the two seconds.
 
-```
-
-The builder emits the `NXDICT2` layout: the double-array metadata keeps `(word_id, score)` and a trailing `uint16` POS array is indexed by `word_id - 1`. The loader still accepts legacy `NXDICT1` files, but their tokens resolve to `pos_id = 0`.
+The builder emits the `NXDICT4` layout: the header declares the fold, every table starts on an
+eight-byte boundary, the double-array metadata keeps `(word_id, score)`, and a trailing `uint16`
+POS array is indexed by `word_id - 1`. The loader still accepts legacy `NXDICT1` and `NXDICT2`
+files, but their tokens resolve to `pos_id = 0`.
 
 ### Validate Overlay
 
