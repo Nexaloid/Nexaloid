@@ -30,6 +30,13 @@ Nexaloid 是一个中文分词运行时。核心用 Zig 实现，提供稳定的
 | `he` | 希伯来 | 词保持完整 |
 | `hi` | 天城文 | 连字绝不拆开 |
 
+`ja` 与 `th` 需要**语言包**（从对应语言仓的 release 下载的词典数据目录）才能达到测得的质量。不带包也能分词，但只有 profile 时粒度很粗（日语 0.5025 对 0.9471、泰语 0.0566 对 0.8480，边界 F1），Python 绑定遇到这种情况会警告一次。语言包需要显式加载：
+
+```python
+tokenizer = Tokenizer(language="ja")
+tokenizer.load_language_pack("path/to/nexaloid-pack-ja-1.0.0")
+```
+
 ### 哪些语言真的有证据
 
 profile 能编译，不等于这门语言被测量过。下面是四种有冻结 gold 和发布门禁的语言，
@@ -72,6 +79,7 @@ finally:
 - 提供保守的 **Search** 模式：只对 Accurate/Viterbi 最优路径做搜索扩展；另有 **RecallSearch** 模式用于对所有候选边进行更激进的召回
 - 可解释的分词器：每个 token 都携带来源、偏移和分数
 - 可选 CandidateProvider 插件 ABI；无插件时核心可独立运行
+- `nexaloid` 命令行：不写代码即可分词，`--doctor` 报告安装状态
 - C ABI 与所有语言绑定均保留 UTF‑8 字节偏移和 Unicode 字符偏移
 
 ---
@@ -88,7 +96,40 @@ finally:
 | Go modules | `github.com/Nexaloid/Nexaloid/bindings/go` | `go get github.com/Nexaloid/Nexaloid/bindings/go@v1.0.0` |
 | 原生 SDK | C、C++、Zig | 从 [Releases](https://github.com/Nexaloid/Nexaloid/releases) 下载 `nexaloid-core-<version>-<platform>.zip` |
 
+`pip install nexaloid` 会带上 `nexaloid-data`（78 MB 词典与模型）。如果用 `--no-deps`，请显式安装它；缺什么 `nexaloid --doctor` 会直接指出来。
+
+词典、语言包、领域包都是独立发版的**数据**，不塞进 wheel：
+
+| 内容 | 获取方式 | 用法 |
+|---|---|---|
+| 中文词典 | `pip install nexaloid-data`，或 [NexaloidDict releases](https://github.com/Nexaloid/NexaloidDict/releases) 的 `dict-v<版本>` | `Tokenizer()` |
+| 日语包 1.0.0 | [`nexaloid-pack-ja-1.0.0.zip`](https://github.com/Nexaloid/NexaloidJapanese/releases/latest/download/nexaloid-pack-ja-1.0.0.zip) | `Tokenizer(language="ja").load_language_pack(<目录>)` |
+| 泰语包 1.0.0 | [`nexaloid-pack-th-1.0.0.zip`](https://github.com/Nexaloid/NexaloidThai/releases/latest/download/nexaloid-pack-th-1.0.0.zip) | `Tokenizer(language="th").load_language_pack(<目录>)` |
+| 金融领域包 | [NexaloidFinance releases](https://github.com/Nexaloid/NexaloidFinance/releases) | `Tokenizer.load_domain_bundle(<目录>)`，且核心需满足包声明的 `compat.core` |
+
+每个 zip 都带 `manifest.json` 与 `.sha256`。语言包解压后是一个目录，把它传给 `load_language_pack`。
+
 当前版本是 **2026.1202.9**。同一版本下所有产物版本一致，而发布由标签驱动：推送 `core-v<版本>` 即运行打包流水线——GitHub Release、PyPI、npm 与 crates.io 因此不会彼此漂移。
+
+### 两条版本线
+
+有两个数字都在描述运行时，但含义不同：
+
+- **发布线** `2026.1202.9`：标签发布出来的版本，也是所有包携带的版本。
+- **运行时线** `2.4.0`：原生库通过 `nx_runtime_version()` 报告、`core_satisfies()` 用来比较的版本。
+
+2.x 线是**下一次发布**的内容。语言包与领域包已经声明 `core >=2.0,<3`，所以在那个版本发布之前，为 2.x 构建的领域包会拒绝加载在已发布的日期版本运行时尚——`domainkit` 拒绝时会同时报出两个版本；今天可以用源码构建（`cd core; zig build -Doptimize=ReleaseFast`）得到一个满足要求的运行时。
+
+### 命令行
+
+Python 包会安装一个 `nexaloid` 脚本（未加入 PATH 时可用 `python -m nexaloid`）：
+
+```powershell
+nexaloid "南京市长江大桥"                  # 空格分隔的词
+echo 中文混排English | nexaloid -m search # 读 stdin，Search 模式
+nexaloid --output json "南京市长江大桥"    # 词、偏移、词性、来源、分数
+nexaloid --doctor                        # 装了什么、缺什么
+```
 
 ### Python
 
@@ -210,7 +251,8 @@ print(tokenizer.lcut("中文 English\t混排\n第二行"))
 | 语言 | 默认词典加载方式 |
 |------|----------------|
 | **Python** | `Tokenizer()` 优先查找包内 `nexaloid.nxdict`，回退到 `.tsv` |
-| **Node.js** | `new Tokenizer()` 默认加载 `data/dict/nexaloid.tsv` |
+| **Node.js** | `new Tokenizer()` 优先 `data/dict/nexaloid.nxdict`，找不到时回退 `nexaloid.tsv` |
+| **命令行** | `nexaloid` 按与 `Tokenizer()` 相同的顺序解析词典，`--dict` 可覆盖 |
 | **Rust** | `Tokenizer::new_default()` 加载内置 `nexaloid.nxdict` |
 | **C++** | `Tokenizer(NxConfig{})` 不自动加载词典，需显式设置 `dict_path` |
 | **Go** | `New("")` 不自动加载词典，需传入路径或使用 `NewWithOptions` |

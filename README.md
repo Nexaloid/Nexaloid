@@ -32,6 +32,16 @@ correctly for each of these without a separate build:
 | `he` | Hebrew | words kept whole |
 | `hi` | Devanagari | conjuncts are never split |
 
+`ja` and `th` need a **language pack** — a directory of lexicon data downloaded from that language's
+repository release — to reach their measured quality. Without it they still tokenize, but the profile
+alone is coarse (Japanese 0.5025 vs 0.9471, Thai 0.0566 vs 0.8480 boundary F1), and the Python
+binding warns once when that happens. The pack is loaded explicitly:
+
+```python
+tokenizer = Tokenizer(language="ja")
+tokenizer.load_language_pack("path/to/nexaloid-pack-ja-1.0.0")
+```
+
 ### What is actually proven
 
 A profile that compiles is not a language that is measured. These are the four with
@@ -77,6 +87,7 @@ segmentation into word segmentation without rebuilding the core.
 - A conservative **Search** mode: it expands only the Accurate/Viterbi best path; **RecallSearch** is available when you need more aggressive candidate recall over all lattice edges
 - An explainable tokenizer: every token carries source, offsets, and score
 - An optional CandidateProvider plugin ABI; the core runs independently without plugins
+- A `nexaloid` command line that tokenizes with no code and reports an installation's state with `--doctor`
 - C ABI and language bindings preserve both UTF-8 byte offsets and Unicode character offsets
 
 ---
@@ -93,9 +104,49 @@ segmentation into word segmentation without rebuilding the core.
 | Go modules | `github.com/Nexaloid/Nexaloid/bindings/go` | `go get github.com/Nexaloid/Nexaloid/bindings/go@v1.0.0` |
 | native SDK | C, C++, Zig | download a `nexaloid-core-<version>-<platform>.zip` from [Releases](https://github.com/Nexaloid/Nexaloid/releases) |
 
+`pip install nexaloid` pulls `nexaloid-data` (the 78 MB dictionary and the models). With
+`--no-deps`, add it explicitly; `nexaloid --doctor` names whatever is missing.
+
+The dictionary, the language packs and the domain bundles are versioned data with their own
+downloads — they are not shipped inside the wheel:
+
+| what | how to get it | use it with |
+|---|---|---|
+| Chinese dictionary | `pip install nexaloid-data`, or `dict-v<version>` from [NexaloidDict releases](https://github.com/Nexaloid/NexaloidDict/releases) | `Tokenizer()` |
+| Japanese pack 1.0.0 | [`nexaloid-pack-ja-1.0.0.zip`](https://github.com/Nexaloid/NexaloidJapanese/releases/latest/download/nexaloid-pack-ja-1.0.0.zip) | `Tokenizer(language="ja").load_language_pack(<dir>)` |
+| Thai pack 1.0.0 | [`nexaloid-pack-th-1.0.0.zip`](https://github.com/Nexaloid/NexaloidThai/releases/latest/download/nexaloid-pack-th-1.0.0.zip) | `Tokenizer(language="th").load_language_pack(<dir>)` |
+| finance bundle | [NexaloidFinance releases](https://github.com/Nexaloid/NexaloidFinance/releases) | `Tokenizer.load_domain_bundle(<dir>)`, on a core that satisfies the bundle's `compat.core` |
+
+Every zip ships a `manifest.json` and a `.sha256`; a pack is a directory, so extract it once and
+point `load_language_pack` at it.
+
 The current release is **2026.1202.9**. Every published artefact for a release carries the same
 version, and a tag is what publishes them: pushing `core-v<version>` runs the packaging pipeline,
 which is why the GitHub Release, PyPI, npm and crates.io never drift apart.
+
+### Version lines
+
+Two numbers describe a runtime and they are not interchangeable:
+
+- **release train** — `2026.1202.9`: what a tag publishes, and the version every package carries.
+- **runtime line** — `2.4.0`: what the native library reports through `nx_runtime_version()`, and
+  what `core_satisfies()` compares against.
+
+The 2.x line is what the next release ships. Language packs and domain bundles already declare
+`core >=2.0,<3`, so a bundle built for 2.x will refuse to load on the published dated runtime until
+that release exists — `domainkit` reports both versions when it refuses, and a source build
+(`cd core; zig build -Doptimize=ReleaseFast`) provides one today.
+
+### Command line
+
+The Python package installs a `nexaloid` script (`python -m nexaloid` works without it):
+
+```powershell
+nexaloid "南京市长江大桥"                  # tokens, space separated
+echo 中文混排English | nexaloid -m search # read stdin, Search mode
+nexaloid --output json "南京市长江大桥"    # text, offsets, POS, source, score
+nexaloid --doctor                        # what is installed and what is missing
+```
 
 ### Python
 
@@ -217,7 +268,8 @@ Default constructor behavior by binding:
 | Language | Default dictionary behavior |
 |----------|-----------------------------|
 | **Python** | `Tokenizer()` first looks for packaged `nexaloid.nxdict`, then falls back to `.tsv` |
-| **Node.js** | `new Tokenizer()` loads `data/dict/nexaloid.tsv` by default |
+| **Node.js** | `new Tokenizer()` prefers `data/dict/nexaloid.nxdict` and falls back to `nexaloid.tsv` |
+| **CLI** | `nexaloid` resolves the dictionary the same way `Tokenizer()` does; `--dict` overrides it |
 
 For Python, `pip install nexaloid` also pulls in `nexaloid-data`, which carries the
 dictionary and models. They are published separately because the dictionary is 78 MB and

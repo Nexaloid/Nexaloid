@@ -6,13 +6,45 @@ Python bindings for the Nexaloid Chinese tokenizer.
 
 Normalization is not enabled in the native tokenizer path. Use `normalize_with_offsets` when matching normalized text while preserving original slices. `NormalizedToken` keeps both normalized and original text; partial source-run token boundaries raise `NormalizationError` in strict mode.
 
-The wheel bundles the native library and the default dictionary, so normal use does not need a separate dictionary file.
+The platform wheel bundles the native library. The 78 MB dictionary and the models ship in
+`nexaloid-data`, which `pip install nexaloid` pulls in; with `--no-deps` install it yourself, or
+point `NEXALOID_DATA_DIR` at a directory holding `dict/`, `hmm/` and `entity/`. `nexaloid --doctor`
+reports what is present and what is missing.
 
 ## Install
 
 ```bash
 pip install nexaloid
 ```
+
+## Command line
+
+The package installs a `nexaloid` script (`python -m nexaloid` works without it):
+
+```console
+$ nexaloid "南京市长江大桥"
+南京市 长江大桥
+$ echo 中文混排English | nexaloid --mode search
+$ nexaloid --output json "南京市长江大桥"
+$ nexaloid --doctor
+```
+
+`--language`, `--pack DIR`, `--dict PATH`, `--preserve-whitespace`, `--no-plugins` and
+`--output joined|lines|json` cover the flags; anything else is a few lines of Python.
+
+## Data
+
+`ja` and `th` need a language pack to reach their measured quality (Japanese 0.9471 vs 0.5025
+boundary F1, Thai 0.8480 vs 0.0566). Packs are directories downloaded from the language
+repositories' GitHub releases and loaded explicitly:
+
+```python
+tokenizer = Tokenizer(language="ja")
+tokenizer.load_language_pack("path/to/nexaloid-pack-ja-1.0.0")
+```
+
+`load_domain_bundle(<release dir>)` does the same for a domain bundle, provided the runtime satisfies
+the bundle's `compat.core`.
 
 ## Usage
 
