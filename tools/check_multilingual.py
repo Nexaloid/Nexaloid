@@ -2892,7 +2892,7 @@ def check_engine_cost_is_documented() -> None:
 
     This check exists because a sentence in `nexaloid.h` can stop being true. It used to say each
     engine parses its own dictionary, and that was accurate: four engines committed four copies.
-    The mapped path was only accepting NXDICT2 while every shipped dictionary is NXDICT3, so each
+    The mapped path was only accepting NXDICT2 while the shipped dictionaries were NXDICT3, so each
     engine built a private 194 MB copy. With mapping live, private memory stays flat and the
     dictionary pages are shared — the property to hold on to is that commit does not grow per
     engine, on the platforms where mapping is implemented.

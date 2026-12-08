@@ -2016,11 +2016,11 @@ fn loadMappedDat(engine: *NxEngine, path: [*:0]const u8) !bool {
     var mapping = try mapFileReadOnly(path);
     errdefer mapping.close();
     const data = mapping.data;
-    // `parseBinaryDict` accepts NXDICT1, NXDICT2 and NXDICT3 and returns slices *into* `data`, so a
-    // mapping is already the right representation for all three. This guard used to accept only
-    // NXDICT2, which silently disabled zero-copy for every dictionary this project ships — the
-    // shipped file is NXDICT3, so each engine parsed 78 MB into its own heap instead of mapping it:
-    // 194 MB and 73 ms per engine, with nothing shared between them.
+    // `parseBinaryDict` accepts NXDICT1, NXDICT2, NXDICT3 and NXDICT4 and returns slices *into*
+    // `data`, so a mapping is already the right representation for all of them. This guard used to
+    // accept only NXDICT2, which silently disabled zero-copy for every dictionary this project
+    // ships — the shipped file was NXDICT3 at the time (NXDICT4 now), so each engine parsed 78 MB
+    // into its own heap instead of mapping it: 194 MB and 73 ms per engine, with nothing shared.
     if (data.len < dict_magic_v4.len + 12) {
         mapping.close();
         return false;
