@@ -132,10 +132,11 @@ Two numbers describe a runtime and they are not interchangeable:
 - **runtime line** — `2.4.0`: what the native library reports through `nx_runtime_version()`, and
   what `core_satisfies()` compares against.
 
-The 2.x line is what the next release ships. Language packs and domain bundles already declare
-`core >=2.0,<3`, so a bundle built for 2.x will refuse to load on the published dated runtime until
-that release exists — `domainkit` reports both versions when it refuses, and a source build
-(`cd core; zig build -Doptimize=ReleaseFast`) provides one today.
+The 2.x line is what the next release ships. Domain bundles declare `core >=2.0,<3`, so a bundle
+built for 2.x refuses to load on the published dated runtime until that release exists — `domainkit`
+reports both versions when it refuses, and a source build
+(`cd core; zig build -Doptimize=ReleaseFast`) provides one today. Language packs are data only and
+carry no such claim.
 
 ### Command line
 
