@@ -16,19 +16,35 @@ Nexaloid 是一个中文分词运行时。核心用 Zig 实现，提供稳定的
 |---|---|---|
 | `zh-Hans` | 汉字 | 词典，完整分词 |
 | `zh-Hant` | 汉字 | 词典，繁体经由同一折叠 |
-| `ja` | 汉字、假名 | 词典；假名连段按日文边界策略 |
+| `ja` | 汉字、假名 | lattice；已发布的语言包在 [`NexaloidJapanese`](https://github.com/Nexaloid/NexaloidJapanese) |
 | `ko` | 谚文 | 词典；谚文音节保持完整 |
-| `th` | 泰文 | **本版本无词典** —— 按字素簇切分 |
+| `th` | 泰文 | lattice；已发布的语言包在 [`NexaloidThai`](https://github.com/Nexaloid/NexaloidThai) |
 | `km` | 高棉文 | **本版本无词典** —— 按簇切分 |
 | `lo` | 老挝文 | **本版本无词典** —— 按簇切分 |
 | `my` | 缅甸文 | **本版本无词典** —— 按簇切分 |
-| `en` | 拉丁 | 缩写与小数保持原子 |
+| `en` | 拉丁 | 树库式标点：`it.` 切成 `it` + `.`，缩写保留句点 |
 | `de` `fr` `es` `vi` `tr` | 拉丁 | 逐语言折叠，含土耳其有点/无点 `i` |
 | `ru` | 西里尔 | 词保持完整 |
 | `el` | 希腊 | 词保持完整 |
 | `ar` | 阿拉伯 | 音符与连字随基字 |
 | `he` | 希伯来 | 词保持完整 |
 | `hi` | 天城文 | 连字绝不拆开 |
+
+### 哪些语言真的有证据
+
+profile 能编译，不等于这门语言被测量过。下面是四种有冻结 gold 和发布门禁的语言，
+由 [`NexaloidBench`](https://github.com/Nexaloid/NexaloidBench) 在同一份数据上与其他
+分词器家族对比：
+
+| 语言 | 我们的 F1 | 最强外部工具 | 测在哪 |
+|---|---|---|---|
+| 中文 | **0.7931** | jieba 0.7452、pkuseg 0.7450 | UD_Chinese-GSD test |
+| 日文 | **0.9471** | Sudachi C 0.9462（MeCab+UniDic 0.9911 与树库同约定，不作公平对比） | UD_Japanese-GSD test |
+| 泰文 | **0.8480** | attacut 0.8465 | UD_Thai-PUD test |
+| 英文 | **0.9782** | Moses 0.9567、UAX #29 0.9457 | UD_English-EWT test |
+
+其余十五个 profile 能正确分词，但没有质量结论。`km`、`lo`、`my` 在没有词典之前
+按字素簇回退。
 
 这十九种之外**仍然可以分词**：token 划分输入、各自带 `script_name`、`language_of` 报告 **`und`** 而不会编造标签：
 

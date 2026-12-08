@@ -18,19 +18,36 @@ correctly for each of these without a separate build:
 |---|---|---|
 | `zh-Hans` | Han | dictionary, full segmentation |
 | `zh-Hant` | Han | dictionary, traditional forms routed through the same fold |
-| `ja` | Han, Kana | dictionary; kana runs follow the Japanese boundary policy |
+| `ja` | Han, Kana | lattice; a released pack lives in [`NexaloidJapanese`](https://github.com/Nexaloid/NexaloidJapanese) |
 | `ko` | Hangul | dictionary; Hangul syllables are kept whole |
-| `th` | Thai | **no lexicon in this release** — segments at the grapheme cluster |
+| `th` | Thai | lattice; a released pack lives in [`NexaloidThai`](https://github.com/Nexaloid/NexaloidThai) |
 | `km` | Khmer | **no lexicon in this release** — cluster segmentation |
 | `lo` | Lao | **no lexicon in this release** — cluster segmentation |
 | `my` | Myanmar | **no lexicon in this release** — cluster segmentation |
-| `en` | Latin | contractions and decimals stay atomic |
+| `en` | Latin | treebank-style punctuation: `it.` is `it` + `.`, abbreviations keep theirs |
 | `de` `fr` `es` `vi` `tr` | Latin | per-language folding, including Turkish dotted/dotless `i` |
 | `ru` | Cyrillic | words kept whole |
 | `el` | Greek | words kept whole |
 | `ar` | Arabic | harakat and ligatures stay with their base |
 | `he` | Hebrew | words kept whole |
 | `hi` | Devanagari | conjuncts are never split |
+
+### What is actually proven
+
+A profile that compiles is not a language that is measured. These are the four with
+frozen gold and a release gate, scored by
+[`NexaloidBench`](https://github.com/Nexaloid/NexaloidBench) against other tokenizer
+families on the same data:
+
+| language | our F1 | strongest external tool | where it is measured |
+|---|---|---|---|
+| Chinese | **0.7931** | jieba 0.7452, pkuseg 0.7450 | UD_Chinese-GSD test |
+| Japanese | **0.9471** | Sudachi C 0.9462 (MeCab+UniDic 0.9911 shares the treebank's convention) | UD_Japanese-GSD test |
+| Thai | **0.8480** | attacut 0.8465 | UD_Thai-PUD test |
+| English | **0.9782** | Moses 0.9567, UAX #29 0.9457 | UD_English-EWT test |
+
+The other fifteen profiles tokenize correctly but carry no measured quality claim.
+`km`, `lo` and `my` fall back to grapheme clusters until someone ships a lexicon.
 
 Anything **outside** those nineteen still tokenizes. The tokens partition the input, each carries its
 `script_name`, and `language_of` reports **`und`** rather than inventing a tag:
