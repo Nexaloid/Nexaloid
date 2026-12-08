@@ -220,6 +220,40 @@ def check_domain_dict_path_guard() -> None:
             os.environ["NEXALOID_DOMAIN_DICT_DIR"] = old_root
 
 
+def check_cli_smoke() -> None:
+    """`python -m nexaloid` tokenizes, reports a missing dictionary on one line, and has --doctor.
+
+    The CLI is shipped surface: it must work from a bare interpreter with nothing but PYTHONPATH,
+    and it must not answer a bad path with a traceback.
+    """
+    env = dict(os.environ)
+    env["PYTHONPATH"] = str(PY_SRC)
+
+    def run(*args: str) -> subprocess.CompletedProcess:
+        return subprocess.run(
+            [sys.executable, "-m", "nexaloid", *args],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            env=env,
+            cwd=str(ROOT),
+        )
+
+    good = run("南京市长江大桥")
+    assert good.returncode == 0, good.stderr[-500:]
+    assert good.stdout.strip() == "南京市 长江大桥", good.stdout
+
+    doctor = run("--doctor")
+    assert doctor.returncode == 0, doctor.stderr[-500:]
+    assert "native runtime" in doctor.stdout and "profiles" in doctor.stdout, doctor.stdout[:300]
+
+    bad = run("--dict", "no/such/dictionary.nxdict", "南京市")
+    assert bad.returncode == 1, (bad.returncode, bad.stderr[-300:])
+    assert "dictionary not found" in bad.stderr, bad.stderr[-300:]
+    assert "Traceback" not in bad.stderr, bad.stderr[-300:]
+
+
 def check_python_core_declaration() -> None:
     """The package must accept the runtime it ships with.
 
@@ -808,6 +842,7 @@ def main() -> int:
         check_domain_dict_path_guard,
         check_missing_dict_path,
         check_python_core_declaration,
+        check_cli_smoke,
         check_python_hmm_default_off,
         check_jieba_unsupported_options,
         check_invalid_mode,
