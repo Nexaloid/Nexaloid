@@ -23,6 +23,22 @@ if str(PY_SRC) not in sys.path:
 from nexaloid import Mode, Tokenizer, entity_plugin_config, hmm_plugin_config  # noqa: E402
 
 
+
+def empty_lexicon() -> Path:
+    """A valid text dictionary with no words.
+
+    A provider or a pack can supply every token, so an empty base lexicon is the right context for
+    a plugin test. A *missing* path is refused by the runtime now, which is why this file exists
+    instead of an absent one.
+    """
+    if not _EMPTY_LEXICON.exists():
+        _EMPTY_LEXICON.parent.mkdir(parents=True, exist_ok=True)
+        _EMPTY_LEXICON.write_text("# deliberately no base words\n", encoding="utf-8")
+    return _EMPTY_LEXICON
+
+
+_EMPTY_LEXICON = Path(tempfile.gettempdir()) / "nexaloid-empty-lexicon" / "empty.tsv"
+
 def assert_plugins_switch(tmp_path: Path) -> None:
     """`enable_plugins=False` keeps plugins loaded but stops them from running."""
     filter_path = tmp_path / "test_token_filter_plugin.dll"
@@ -240,7 +256,7 @@ def assert_plugin_tokenizer(tokenizer: Tokenizer) -> None:
 
 def assert_hmm_plugin_tokenizer(plugin_path: Path) -> None:
     artifact_path = ROOT / "data" / "hmm" / "bmes_hmm_wordhub_lattice.nxhmm"
-    tokenizer = Tokenizer(dict_path=plugin_path.parent / "missing.tsv")
+    tokenizer = Tokenizer(dict_path=empty_lexicon())
     try:
         tokenizer.load_plugin(plugin_path, str(artifact_path))
         assert [token.text for token in tokenizer.tokenize("小明硕士毕业")] == ["小明", "硕士", "毕业"]
@@ -294,7 +310,7 @@ def assert_hmm_plugin_tokenizer(plugin_path: Path) -> None:
 
 
 def assert_entity_plugin_tokenizer(plugin_path: Path, artifact_path: Path) -> None:
-    tokenizer = Tokenizer(dict_path=plugin_path.parent / "missing.tsv")
+    tokenizer = Tokenizer(dict_path=empty_lexicon())
     try:
         # thread_safe: the entity provider keeps no mutable state after init, so declaring
         # it keeps batch tokenization parallel. Measured 1.26x on an 8-thread batch.
@@ -337,7 +353,7 @@ def assert_entity_plugin_tokenizer(plugin_path: Path, artifact_path: Path) -> No
     finally:
         tokenizer.close()
 
-    tokenizer = Tokenizer(dict_path=plugin_path.parent / "missing.tsv")
+    tokenizer = Tokenizer(dict_path=empty_lexicon())
     try:
         tokenizer.load_plugin(
             plugin_path,
@@ -356,7 +372,7 @@ def assert_user_dictionary_beats_entity_superspans(
     user_dict = tmp_path / "entity-user-dict.tsv"
     words = ("国民经济", "控股股东", "股份有限公司", "开发银行", "财政部")
     user_dict.write_text("".join(f"{word}\t-5\tn\n" for word in words), encoding="utf-8")
-    tokenizer = Tokenizer(dict_path=tmp_path / "missing.tsv")
+    tokenizer = Tokenizer(dict_path=empty_lexicon())
     try:
         tokenizer.load_userdict(user_dict)
         tokenizer.load_plugin(plugin_path, json.dumps({"artifact": str(artifact_path)}))
@@ -381,7 +397,7 @@ def assert_entity_hmm_coexist(
     entity_artifact_path: Path,
     hmm_plugin_path: Path,
 ) -> None:
-    tokenizer = Tokenizer(dict_path=entity_plugin_path.parent / "missing.tsv")
+    tokenizer = Tokenizer(dict_path=empty_lexicon())
     try:
         tokenizer.load_plugin(
             hmm_plugin_path,
@@ -405,20 +421,20 @@ def main() -> int:
         plugin_path = tmp_path / plugin_name()
         build_plugin(plugin_path)
 
-        tokenizer = Tokenizer(dict_path=tmp_path / "missing.tsv")
+        tokenizer = Tokenizer(dict_path=empty_lexicon())
         try:
             tokenizer.load_plugin(plugin_path)
             assert_plugin_tokenizer(tokenizer)
         finally:
             tokenizer.close()
 
-        tokenizer = Tokenizer(dict_path=tmp_path / "missing.tsv", plugin_dir=tmp_path)
+        tokenizer = Tokenizer(dict_path=empty_lexicon(), plugin_dir=tmp_path)
         try:
             assert_plugin_tokenizer(tokenizer)
         finally:
             tokenizer.close()
 
-        tokenizer = Tokenizer(dict_path=tmp_path / "missing.tsv")
+        tokenizer = Tokenizer(dict_path=empty_lexicon())
         try:
             tokenizer.load_plugins(tmp_path)
             assert_plugin_tokenizer(tokenizer)

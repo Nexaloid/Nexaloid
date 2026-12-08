@@ -24,6 +24,14 @@ class Mode(IntEnum):
     RECALL_SEARCH = 3
 
 
+# Languages whose segmentation is data, not code: the profile alone is correct but coarse, and the
+# released pack carries the lexicon. (with-pack F1, profile-only F1) on the benchmark's frozen gold.
+_PACK_HINTS = {
+    "ja": ("0.9471", "0.5025"),
+    "th": ("0.8480", "0.0566"),
+}
+
+
 class _NxConfig(ctypes.Structure):
     # Keep this layout byte-for-byte compatible with core/include/nexaloid.h.
     _fields_ = [
@@ -195,7 +203,16 @@ def _profile_claims_han(profile_json: str | bytes | None) -> bool:
 
 def _resolve_dict_path(dict_path: str | os.PathLike[str] | None) -> Path:
     if dict_path is not None:
-        return Path(dict_path)
+        # An explicit path is a promise: a typo must fail here, not become an engine with no
+        # lexicon that happily returns one token per character.
+        path = Path(dict_path)
+        if not path.is_file():
+            raise FileNotFoundError(
+                f"dictionary not found: {path}. Pass an existing .nxdict or .tsv file, omit "
+                "dict_path to use the packaged dictionary, or install nexaloid-data / point "
+                "NEXALOID_DATA_DIR at a directory holding dict/, hmm/ and entity/."
+            )
+        return path
     override = os.environ.get("NEXALOID_DATA_DIR")
     if override:
         candidate = Path(override) / "dict" / "nexaloid.nxdict"
@@ -1022,6 +1039,8 @@ class Tokenizer:
         self._preserve_whitespace = bool(preserve_whitespace)
         self._enable_plugins = bool(enable_plugins)
         self._language = language or "zh-Hans"
+        self._pack_loaded = False
+        self._pack_hint_shown = False
         self._profile_json = profile_json
         # The shipped dictionary is Chinese and declares NFKC + case folding. Only
         # attach it automatically to a Chinese profile: another language may fold
@@ -1176,6 +1195,7 @@ class Tokenizer:
             self._check(
                 _nx_load_language_pack(self._engine, str(path).encode("utf-8"), options)
             )
+            self._pack_loaded = True
 
     def set_bigram_for(
         self,
@@ -1507,8 +1527,25 @@ class Tokenizer:
             self._check(status)
             return out
 
+    def _pack_hint(self) -> None:
+        """Say once, not per call, that this language has a released pack that is not loaded."""
+        if self._pack_loaded or self._pack_hint_shown:
+            return
+        hint = _PACK_HINTS.get(self._language)
+        if hint is None:
+            return
+        self._pack_hint_shown = True
+        warnings.warn(
+            f"{self._language} is tokenizing without its language pack: the released pack scores "
+            f"{hint[0]} boundary F1 on the frozen gold, the profile alone {hint[1]}. Load it with "
+            f"Tokenizer.load_language_pack(<pack dir>); see the README section 'Language packs'.",
+            UserWarning,
+            stacklevel=3,
+        )
+
     def tokenize(self, text: str, mode: Mode = Mode.ACCURATE) -> list[Token]:
         with self._lock:
+            self._pack_hint()
             # The flat ABI fetches the whole token array in one call, which beats the
             # per-token callback once there are enough tokens to amortise the extra
             # ctypes arrays (measured ~1.2x at 380 characters, ~1.3x at 7k). Below

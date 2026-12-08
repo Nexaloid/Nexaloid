@@ -158,6 +158,44 @@ def check_python_concurrent_close() -> None:
     assert not unexpected, unexpected
 
 
+def check_missing_dict_path() -> None:
+    """A dict_path typo must raise, not produce an engine with no lexicon.
+
+    The engine used to accept the path and silently drop it, so `Tokenizer(dict_path=".../typo")`
+    returned one token per character with no error at all.
+    """
+    with tempfile.TemporaryDirectory() as tmp:
+        missing = Path(tmp) / "no-such-dict.nxdict"
+        try:
+            Tokenizer(dict_path=missing)
+        except FileNotFoundError as error:
+            message = str(error)
+            assert str(missing) in message, message
+            assert "NEXALOID_DATA_DIR" in message or "nexaloid-data" in message, message
+        else:
+            raise AssertionError("Tokenizer accepted a missing dict_path")
+        empty = Path(tmp) / "empty.nxdict"
+        empty.write_bytes(b"")
+        # An existing file with no words stays legitimate: mapping is an optimisation, packs and
+        # plugins can fill the lexicon later, and check_mapping_falls_back_when_it_cannot_map
+        # relies on this. The fatal mistake is the missing path above.
+        tokenizer = Tokenizer(dict_path=empty)
+        try:
+            assert [token.text for token in tokenizer.tokenize("南京市")] == ["南", "京", "市"]
+        finally:
+            tokenizer.close()
+        # A file that declares an NXDICT header but is truncated is a configuration error, not an
+        # empty engine.
+        broken = Path(tmp) / "broken.nxdict"
+        broken.write_bytes(b"NXDICT3\x00" + b"\x02\x01" + b"\xff" * 4)
+        try:
+            Tokenizer(dict_path=broken)
+        except Exception:  # noqa: BLE001 - the status is what matters
+            pass
+        else:
+            raise AssertionError("Tokenizer accepted a truncated binary dictionary")
+
+
 def check_domain_dict_path_guard() -> None:
     old_root = os.environ.get("NEXALOID_DOMAIN_DICT_DIR")
     try:
@@ -180,6 +218,22 @@ def check_domain_dict_path_guard() -> None:
             os.environ.pop("NEXALOID_DOMAIN_DICT_DIR", None)
         else:
             os.environ["NEXALOID_DOMAIN_DICT_DIR"] = old_root
+
+
+def check_python_core_declaration() -> None:
+    """The package must accept the runtime it ships with.
+
+    The binding declares SUPPORTED_CORE and the native library reports its own version; moving one
+    without the other produced a wheel whose own `core_satisfies()` returned False. Compare them
+    here instead of waiting for a user to hit the refusal.
+    """
+    from nexaloid import SUPPORTED_CORE, core_satisfies, runtime_version
+
+    version = runtime_version()
+    assert version, "runtime_version() returned nothing"
+    assert core_satisfies(SUPPORTED_CORE), (
+        f"package declares {SUPPORTED_CORE!r} but the runtime reports {version!r}"
+    )
 
 
 def check_python_hmm_default_off() -> None:
@@ -225,7 +279,10 @@ def check_nxdict_userdict() -> None:
         tsv.write_text("火星基地\t50\n", encoding="utf-8")
         build_nxdict(tsv, nxdict)
 
-        tokenizer = Tokenizer(dict_path=tmp_path / "missing.tsv")
+        # An empty lexicon, not an absent path: the runtime refuses a missing dictionary now.
+        empty = tmp_path / "empty.tsv"
+        empty.write_text("# deliberately no base words\n", encoding="utf-8")
+        tokenizer = Tokenizer(dict_path=empty)
         try:
             tokenizer.load_userdict(nxdict)
             assert tokenizer.lcut("火星基地", HMM=False) == ["火星基地"]
@@ -749,6 +806,8 @@ def main() -> int:
         check_python_callback_exception_propagation,
         check_python_concurrent_close,
         check_domain_dict_path_guard,
+        check_missing_dict_path,
+        check_python_core_declaration,
         check_python_hmm_default_off,
         check_jieba_unsupported_options,
         check_invalid_mode,

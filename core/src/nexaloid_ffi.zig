@@ -1927,10 +1927,19 @@ fn loadDictFile(engine: *NxEngine, path: [*:0]const u8, target: DictTarget) !voi
         // still loads the dictionary. This used to propagate the error and fail the whole load.
         if (loadMappedDat(engine, path) catch false) return;
     }
-    if (try isBinaryDict(path)) return loadBinaryDictFile(engine, path, target);
-    return loadTextDictFile(engine, path, target) catch |err| {
+    const name = std.mem.span(path);
+    const binary = isBinaryDict(path) catch |err| {
+        if (err == error.Io) diag.set("dictionary {s}: a file could not be read", .{name});
+        return err;
+    };
+    if (binary) return loadBinaryDictFile(engine, path, target);
+    // No known magic is treated as a text lexicon, deliberately: an engine with no base words is a
+    // legitimate state (packs, plugins and domain dictionaries fill it later), and a `.nxdict` whose
+    // header declares itself but is truncated is refused by the binary parser above. A path that
+    // does not exist is refused here rather than silently becoming an empty engine.
+    loadTextDictFile(engine, path, target) catch |err| {
         if (err == error.Io or err == error.FileNotFound) {
-            diag.set("cannot read lexicon {s}", .{std.mem.span(path)});
+            diag.set("dictionary {s}: a file could not be read", .{name});
         }
         return err;
     };
