@@ -32,6 +32,14 @@ BLOCK_RE = re.compile(r"```(\w*)\n(.*?)```", re.DOTALL)
 EXECUTABLE = {"c", "cpp", "zig", "python", "go", "node"}
 
 
+def platform_library() -> str:
+    if sys.platform == "win32":
+        return "nexaloid.lib"
+    if sys.platform == "darwin":
+        return "libnexaloid.dylib"
+    return "libnexaloid.so"
+
+
 def blocks(readme: Path, language: str) -> list[str]:
     text = readme.read_text(encoding="utf-8")
     wanted = {"js": "node", "javascript": "node"}.get(language, language)
@@ -64,7 +72,7 @@ def check_c(binding: str, code: str, work: Path) -> str | None:
             "gcc",
             str(source),
             "-I", str(ROOT / "core" / "include"),
-            str(ROOT / "core" / "zig-out" / "lib" / "nexaloid.lib"),
+            str(ROOT / "core" / "zig-out" / "lib" / platform_library()),
             "-o", str(binary),
         ],
         work,
@@ -85,7 +93,7 @@ def check_cpp(binding: str, code: str, work: Path) -> str | None:
             str(source),
             "-I", str(ROOT / "core" / "include"),
             "-I", str(ROOT / "bindings" / "cpp" / "include"),
-            str(ROOT / "core" / "zig-out" / "lib" / "nexaloid.lib"),
+            str(ROOT / "core" / "zig-out" / "lib" / platform_library()),
             "-o", str(binary),
         ],
         work,
