@@ -1,15 +1,22 @@
 """Rewrite release versions in the tree.
 
-The core is the only semantic version; packages and the Rust facade are date-versioned and
-move on their own schedule. A single unscoped rewrite would put every artifact back on the
-same number, which is exactly the lockstep coupling the 1.0 release removed, so the caller
-must say what it is releasing:
+Two lines move independently:
 
-    --scope core      runtime_version, platform shims, nexaloid-sys and its pins
+* the **release train** is date-shaped (`2026.1209.0`) and names the packages;
+* the **core runtime** is semantic (`2.4.0`) and is what `nx_runtime_version()` reports and what
+  domain bundles compare against.
+
+A date-shaped release therefore keeps the runtime version the tree already carries and derives the
+binding compatibility range from it, while a semantic release (`core-v2.5.0`) moves both. The
+caller can override either decision with `--runtime-version`.
+
+The caller must still say what it is releasing:
+
+    --scope core      platform shims, nexaloid-sys and its pins (runtime follows the rule above)
     --scope packages  Python, Node and the facade crate version (the sys pin is untouched)
     --scope all       both, for a coordinated rebuild
 
-Platform shims always track the core because they physically contain the native binary.
+Platform shims always track the release because they physically contain the native binary.
 """
 
 from __future__ import annotations
@@ -72,15 +79,30 @@ def compatibility_range(version: str) -> str:
     return f">={major}.0,<{int(major) + 1}"
 
 
-def set_core(version: str) -> None:
+def is_calver(version: str) -> bool:
+    """A date-shaped release train (2026.1209.0) does not move the semantic runtime."""
+    return int(version.split(".", 1)[0]) >= 2000
+
+
+def current_runtime_version() -> str:
+    match = re.search(
+        r'const runtime_version = "([^"]+)";',
+        (ROOT / "core" / "src" / "nexaloid_ffi.zig").read_text(encoding="utf-8"),
+    )
+    if not match:
+        raise SystemExit("core/src/nexaloid_ffi.zig: runtime_version declaration not found")
+    return match.group(1)
+
+
+def set_core(version: str, runtime_version: str) -> None:
     replace(
         "core/src/nexaloid_ffi.zig",
         r'const runtime_version = "[^"]+";',
-        f'const runtime_version = "{version}";',
+        f'const runtime_version = "{runtime_version}";',
     )
 
     # The three bindings that declare a range in code; Go and C++ ask the library instead.
-    supported = compatibility_range(version)
+    supported = compatibility_range(runtime_version)
     replace(
         "bindings/python/src/nexaloid/tokenizer.py",
         r'SUPPORTED_CORE = "[^"]+"',
@@ -158,16 +180,28 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="Set release versions for one product scope.")
     parser.add_argument("version", help="version or tag, e.g. 1.0.0 or core-v1.0.0")
     parser.add_argument("--scope", choices=("core", "packages", "all"), default="all")
+    parser.add_argument(
+        "--runtime-version",
+        help="override the semantic runtime version; a date-shaped release keeps the tree's value",
+    )
     args = parser.parse_args()
     version = normalize(args.version)
     py_version = python_version(version)
+    runtime_version = args.runtime_version
+    if runtime_version is not None:
+        runtime_version = normalize(runtime_version)
+    elif is_calver(version):
+        runtime_version = current_runtime_version()
+    else:
+        runtime_version = version
 
     if args.scope in {"core", "all"}:
-        set_core(version)
+        set_core(version, runtime_version)
     if args.scope in {"packages", "all"}:
         set_packages(version, py_version)
 
     print(f"release version: {version} (scope: {args.scope})")
+    print(f"runtime version: {runtime_version}")
     print(f"python version: {py_version}")
 
 
