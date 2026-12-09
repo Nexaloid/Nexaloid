@@ -65,15 +65,18 @@ def main() -> int:
         abi = data.get("plugin_abi") or data.get("compat", {}).get("plugin_abi")
     check(release.is_dir() and abi == 4, f"Finance ships a bundle with plugin_abi 4 (got {abi})", problems)
 
-    # "Legal carries an entity pilot; neither domain ships a bundle."
-    for domain in ("Legal", "Medical"):
-        repository = WORKSPACE / f"Nexaloid{domain}"
-        has_release = (repository / "releases").is_dir() and any((repository / "releases").iterdir())
-        check(
-            not has_release,
-            f"Nexaloid{domain} still has no release bundle",
-            problems,
-        )
+    # "Legal ships the 2026.12.10 bundle with an entity artifact; Medical ships no bundle."
+    legal_release = WORKSPACE / "NexaloidLegal" / "releases" / "2026.12.10"
+    legal_manifest = legal_release / "release.json"
+    legal_entity = legal_release / "entity" / "entity_bmes_legal.nxbmes"
+    check(
+        legal_manifest.is_file() and legal_entity.is_file(),
+        "NexaloidLegal ships the 2026.12.10 bundle with an entity artifact",
+        problems,
+    )
+    medical = WORKSPACE / "NexaloidMedical"
+    medical_has_release = (medical / "releases").is_dir() and any((medical / "releases").iterdir())
+    check(not medical_has_release, "NexaloidMedical still has no release bundle", problems)
     legal_tasks = WORKSPACE / "NexaloidLegal" / "data" / "tasks" / "entity_legal"
     check(legal_tasks.is_dir(), "NexaloidLegal carries the entity pilot dataset", problems)
 
