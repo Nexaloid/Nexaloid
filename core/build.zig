@@ -46,4 +46,21 @@ pub fn build(b: *std.Build) void {
     const run_tests = b.addRunArtifact(tests);
     const test_step = b.step("test", "Run core tests");
     test_step.dependOn(&run_tests.step);
+
+    // A self-contained wasm32 module for the browser demo: no imports, its own memory,
+    // and only the tokenizer surface. The wrapper adds words at runtime, so the demo
+    // does not need to ship the 580k-entry dictionary.
+    const wasm = b.addExecutable(.{
+        .name = "nexaloid_wasm",
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("src/wasm_ffi.zig"),
+            .target = b.resolveTargetQuery(.{ .cpu_arch = .wasm32, .os_tag = .freestanding }),
+            .optimize = .ReleaseSmall,
+        }),
+    });
+    wasm.entry = .disabled;
+    wasm.rdynamic = true;
+    const install_wasm = b.addInstallArtifact(wasm, .{});
+    const wasm_step = b.step("wasm", "Build the wasm32 tokenizer module");
+    wasm_step.dependOn(&install_wasm.step);
 }
