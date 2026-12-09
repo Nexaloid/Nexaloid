@@ -3,15 +3,16 @@
 ## A tag is the release
 
 ```powershell
-git tag -a core-v2026.1202.9 -m "Nexaloid 2026.1202.9"
-git push origin core-v2026.1202.9
+git tag -a core-v2026.1209.0 -m "Nexaloid 2026.1209.0"
+git push origin core-v2026.1209.0
 ```
 
 That is the whole procedure. The tag runs the packaging pipeline, which:
 
 1. runs the same checks CI runs (the release cannot skip a gate),
-2. rewrites the version **everywhere** — runtime, bindings, `SUPPORTED_CORE`, Rust dependency pins,
-   npm and PyPI manifests,
+2. rewrites the package versions everywhere — bindings, Rust dependency pins, npm and PyPI
+   manifests — and keeps the semantic runtime line for a date-shaped release, with
+   `SUPPORTED_CORE` derived from that runtime,
 3. builds wheels for the Python matrix, npm prebuilds per platform, native SDK archives for nine
    platforms, and the Cargo crates,
 4. publishes PyPI (trusted publishing, no token), npm (`--provenance`), and crates.io in dependency
@@ -19,7 +20,7 @@ That is the whole procedure. The tag runs the packaging pipeline, which:
 5. generates checksums, an SBOM and provenance, then creates the GitHub Release with those assets,
 6. updates the language release branches.
 
-Because one step rewrites the version for every artefact, the registries cannot drift apart.
+Because one step rewrites the package version for every artefact, the registries cannot drift apart.
 
 ## What this release contains
 
@@ -44,9 +45,9 @@ Nine platforms: `linux-x64`, `linux-arm64`, `linux-armv7`, `linux-musl`, `riscv6
 
 ## Version numbering
 
-- **Release version** is date-shaped: `2026.1202.9` — year, month/day, revision.
-- **Core runtime version** is the same string; the compatibility range follows its major
-  (`>=2026.0,<2027`).
+- **Release version** is date-shaped: `2026.1209.0` — year, month/day, revision.
+- **Core runtime version** is semantic and independent: `2.4.0`. A date-shaped release keeps it; the
+  compatibility range follows its major (`>=2.0,<3`). A semantic tag moves both lines.
 - **Go module** carries `v1.0.0` instead, because Go treats the leading number as a major version and
   would require a `/v2026` path suffix otherwise.
 
@@ -60,7 +61,7 @@ tree that fails them.
 
 ```bash
 # the checksums and SBOM are assets on the Release
-gh release download core-v2026.1202.9 --pattern '*checksums*'
+gh release download core-v2026.1209.0 --pattern '*checksums*'
 sha256sum -c SHA256SUMS
 ```
 
@@ -69,5 +70,5 @@ For the source side, the gates are in the repository and runnable:
 ```bash
 cd Nexaloid/core && zig build test          # 112 tests
 cd .. && python tools/check_multilingual.py # 72 contract checks
-python tools/regression_checks.py           # 38 regression checks + plugins
+python tools/regression_checks.py           # 42 regression checks + plugins
 ```

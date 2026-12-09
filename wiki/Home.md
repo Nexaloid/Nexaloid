@@ -30,7 +30,7 @@ candidates the lexicon does not know.
 
 ## Current release
 
-**2026.1202.9** — see [Releases](Releases) for what changed and how it was verified.
+**2026.1209.0** — see [Releases](Releases) for what changed and how it was verified.
 
 ## Editing these pages
 

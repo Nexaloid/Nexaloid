@@ -122,7 +122,7 @@ downloads — they are not shipped inside the wheel:
 Every zip ships a `manifest.json` and a `.sha256`; a pack is a directory, so extract it once and
 point `load_language_pack` at it.
 
-The current release is **2026.1202.9**. Every published artefact for a release carries the same
+The current release is **2026.1209.0**. Every published package for a release carries the same
 version, and a tag is what publishes them: pushing `core-v<version>` runs the packaging pipeline,
 which is why the GitHub Release, PyPI, npm and crates.io never drift apart.
 
@@ -130,15 +130,14 @@ which is why the GitHub Release, PyPI, npm and crates.io never drift apart.
 
 Two numbers describe a runtime and they are not interchangeable:
 
-- **release train** — `2026.1202.9`: what a tag publishes, and the version every package carries.
+- **release train** — `2026.1209.0`: what a tag publishes, and the version every package carries.
 - **runtime line** — `2.4.0`: what the native library reports through `nx_runtime_version()`, and
   what `core_satisfies()` compares against.
 
-The 2.x line is what the next release ships. Domain bundles declare `core >=2.0,<3`, so a bundle
-built for 2.x refuses to load on the published dated runtime until that release exists — `domainkit`
-reports both versions when it refuses, and a source build
-(`cd core; zig build -Doptimize=ReleaseFast`) provides one today. Language packs are data only and
-carry no such claim.
+A date-shaped release keeps the tree's runtime version and derives the binding compatibility range
+from it, so `2026.1209.0` ships the `2.4.0` runtime. Domain bundles declare `core >=2.0,<3` and load
+on it. A semantic tag (`core-v2.5.0`) moves both lines; `set_release_version.py --runtime-version`
+is the explicit override. Language packs are data only and carry no such claim.
 
 ### Command line
 
