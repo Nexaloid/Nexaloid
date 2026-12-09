@@ -38,6 +38,8 @@ alone is coarse (Japanese 0.5025 vs 0.9471, Thai 0.0566 vs 0.8480 boundary F1), 
 binding warns once when that happens. The pack is loaded explicitly:
 
 ```python
+from nexaloid import Tokenizer
+
 tokenizer = Tokenizer(language="ja")
 tokenizer.load_language_pack("path/to/nexaloid-pack-ja-1.0.0")
 ```
@@ -250,6 +252,8 @@ Raw `Search` / `RecallSearch` token output is positional and is not deduplicated
 Nexaloid filters pure whitespace tokens by default, which is usually better for search and RAG pipelines. Enable whitespace preservation when you need to reconstruct the input shape; spaces, tabs, newlines, full-width spaces, and similar spans are emitted as standalone tokens:
 
 ```python
+from nexaloid import Tokenizer
+
 tokenizer = Tokenizer(preserve_whitespace=True)
 print(tokenizer.lcut("中文 English\t混排\n第二行"))
 # ['中文', ' ', 'English', '\t', '混排', '\n', '第二行']

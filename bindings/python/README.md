@@ -39,8 +39,14 @@ boundary F1, Thai 0.8480 vs 0.0566). Packs are directories downloaded from the l
 repositories' GitHub releases and loaded explicitly:
 
 ```python
+from pathlib import Path
+
+from nexaloid import Tokenizer
+
 tokenizer = Tokenizer(language="ja")
-tokenizer.load_language_pack("path/to/nexaloid-pack-ja-1.0.0")
+pack = Path("path/to/nexaloid-pack-ja-1.0.0")  # the extracted release directory
+if pack.is_dir():
+    tokenizer.load_language_pack(pack)
 ```
 
 `load_domain_bundle(<release dir>)` does the same for a domain bundle, provided the runtime satisfies
