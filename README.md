@@ -2,7 +2,7 @@
 
 This branch tracks the latest released Nexaloid C entry files.
 
-Version: core-v2026.1202.9
+Version: core-v2026.1209.0
 
 ## Use
 
