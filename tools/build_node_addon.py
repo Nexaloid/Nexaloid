@@ -30,6 +30,28 @@ WORK = ROOT / ".work"
 OUTPUT = BINDING / "build" / "Release" / "nexaloid_node.node"
 
 
+def node_prefix() -> Path | None:
+    node = shutil.which("node")
+    return Path(node).resolve().parents[1] if node else None
+
+
+def node_gyp_cache() -> list[Path]:
+    """Header trees node-gyp downloaded, keyed by Node version.
+
+    `node-gyp install` puts them under LOCALAPPDATA on Windows and ~/.cache elsewhere. A hosted
+    runner has no `.headers` checkout, so this is where CI finds them.
+    """
+    roots = []
+    local = os.environ.get("LOCALAPPDATA")
+    if local:
+        roots.append(Path(local))
+    roots.append(Path.home() / ".cache")
+    caches = []
+    for root in roots:
+        caches.extend((root / "node-gyp" / "Cache").glob("*"))
+    return caches
+
+
 def find_headers() -> Path | None:
     candidates = []
     if env := os.environ.get("NODE_HEADERS_DIR"):
@@ -38,8 +60,10 @@ def find_headers() -> Path | None:
     # scratch directory is cleared, which twice turned the node gate into a SKIP.
     candidates.append(BINDING / ".headers" / "include" / "node")
     candidates.extend(WORK.glob("node-v*/include/node"))
-    node_prefix = Path(sys.executable).resolve().parents[1]
-    candidates.append(node_prefix / "include" / "node")
+    prefix = node_prefix()
+    if prefix is not None:
+        candidates.append(prefix / "include" / "node")
+    candidates.extend(cache / "include" / "node" for cache in node_gyp_cache())
     for candidate in candidates:
         if (candidate / "node_api.h").is_file():
             return candidate
@@ -50,8 +74,10 @@ def find_import_library() -> Path | None:
     if sys.platform != "win32":
         return None
     candidates = [WORK / "node.lib"]
-    node_prefix = Path(sys.executable).resolve().parents[1]
-    candidates.append(node_prefix / "node.lib")
+    prefix = node_prefix()
+    if prefix is not None:
+        candidates.append(prefix / "node.lib")
+    candidates.extend(cache / "x64" / "node.lib" for cache in node_gyp_cache())
     for candidate in candidates:
         if candidate.is_file():
             return candidate
@@ -245,8 +271,8 @@ def main() -> int:
         headers = find_headers()
         if headers is None:
             raise SystemExit(
-                "node headers not found: set NODE_HEADERS_DIR, or unpack "
-                f"https://nodejs.org/dist/v{sys.version.split()[0]}/ into {WORK}/"
+                "node headers not found: set NODE_HEADERS_DIR, or run "
+                "`node <node>/node_modules/npm/node_modules/node-gyp/bin/node-gyp.js install`"
             )
         import_library = find_import_library()
         if sys.platform == "win32" and import_library is None:
@@ -271,8 +297,8 @@ def main() -> int:
         cross_headers = find_headers()
         if cross_headers is None:
             raise SystemExit(
-                "node headers not found for the cross prebuilds: set NODE_HEADERS_DIR, or unpack "
-                f"https://nodejs.org/dist/v{sys.version.split()[0]}/ into {WORK}/"
+                "node headers not found for the cross prebuilds: set NODE_HEADERS_DIR, or run "
+                "`node <node>/node_modules/npm/node_modules/node-gyp/bin/node-gyp.js install`"
             )
         if not stage_cross_prebuilds(cross_headers):
             return 1
