@@ -44,7 +44,15 @@ pub fn build(b: *std.Build) void {
         // supply `roundq` and friends itself — the Windows cgo directive had learned to pass
         // -lquadmath, and Linux and macOS had no equivalent, which is how CI found this.
         static_lib.bundle_compiler_rt = true;
-        b.installArtifact(static_lib);
+        // Windows gives both the DLL import library and the static archive the name
+        // `nexaloid.lib`, and whichever step installed last won. Packaging then read a different
+        // library on different runs (an import library one time, a 4 MB static archive the next),
+        // which also made the examples link differently. Name the static archive `libnexaloid.a`
+        // everywhere; MinGW's convention, and what package_native_sdk expects.
+        const static_install = b.addInstallArtifact(static_lib, .{
+            .dest_sub_path = if (target.result.os.tag == .windows) "libnexaloid.a" else null,
+        });
+        b.getInstallStep().dependOn(&static_install.step);
     }
 
     const test_mod = b.createModule(.{
