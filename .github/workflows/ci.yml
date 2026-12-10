@@ -347,6 +347,10 @@ jobs:
         run: |
           python tools/stage_assets.py --rust-data-only
           python tools/stage_go_module.py
+      - name: Stage Rust platform shims
+        # `cargo package` reads each shim's native/ through its include list; the binaries are
+        # gitignored, so a fresh clone packages the crate without the library it exists to ship.
+        run: python tools/crossbuild_native_shims.py
       - name: Run binding checks
         # The regression suite skips this gate on a fresh clone (no staged natives). Running it
         # here is what keeps `check_bindings` from being a check only the maintainer's machine sees.
