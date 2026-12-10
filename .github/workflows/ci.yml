@@ -274,6 +274,10 @@ jobs:
     # and windows-x64 is only buildable on a Windows host (the addon cannot be cross-linked there).
     # On Linux the check would fail on its own fixture, not on the product.
     runs-on: windows-latest
+    env:
+      # Windows console encoding is cp1252; the checks print Chinese tokens (e.g. 南京市 长江大桥).
+      PYTHONUTF8: "1"
+      PYTHONIOENCODING: utf-8
     steps:
       - name: Check out repository
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
@@ -335,6 +339,10 @@ jobs:
   windows-sdk-examples:
     name: Windows SDK examples (MinGW)
     runs-on: windows-latest
+    env:
+      # Windows console encoding is cp1252; the examples print Chinese tokens.
+      PYTHONUTF8: "1"
+      PYTHONIOENCODING: utf-8
     steps:
       - name: Check out repository
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
