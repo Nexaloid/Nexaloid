@@ -70,7 +70,6 @@ test "the uncontended lock is cheaper than a tokenize call" {
     const exclusive_ticks = timeWrites(rounds);
     const exclusive_ns = ticksToNs(exclusive_ticks) / @as(f64, @floatFromInt(rounds));
 
-    std.debug.print("\n  rwlock: shared {d:.1} ns, exclusive {d:.1} ns\n", .{ shared_ns, exclusive_ns });
     // Generous ceilings: the point is "not microseconds", not a precise number.
     try std.testing.expect(shared_ns < 500.0);
     try std.testing.expect(exclusive_ns < 500.0);
@@ -147,7 +146,6 @@ test "readers run concurrently and a writer excludes them" {
     };
 
     const context = Context{ .shared = &shared };
-    std.debug.print("\n  rwlock concurrency: spawning\n", .{});
     var threads: [7]std.Thread = undefined;
     for (0..4) |index| {
         threads[index] = try std.Thread.spawn(.{}, Context.reader, .{context});
@@ -156,10 +154,6 @@ test "readers run concurrently and a writer excludes them" {
         threads[index] = try std.Thread.spawn(.{}, Context.writer, .{context});
     }
     for (&threads) |*thread| thread.join();
-    std.debug.print(
-        "  rwlock concurrency: joined writes={d} counter={d} violations={d}\n",
-        .{ shared.writes, shared.counter, shared.violations },
-    );
     _ = allocator;
 
     try std.testing.expectEqual(@as(usize, 1_500), shared.writes);
