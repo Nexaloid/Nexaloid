@@ -323,6 +323,15 @@ jobs:
         # `check_bindings` refuses to run until the package carries a native library for this host;
         # staging every platform also feeds check_python_natives.
         run: python tools/stage_python_natives.py
+      - name: Fetch Node headers
+        # npm's bundled node-gyp downloads the headers and node.lib for this Node, checksum-verified.
+        # The windows-x64 addon is built with zig here (node-gyp cannot find a build tool on the
+        # hosted image), and the cross prebuilds need the same headers.
+        shell: pwsh
+        run: |
+          $nodeDir = Split-Path (Get-Command node).Source
+          $gyp = Join-Path $nodeDir "node_modules\npm\node_modules\node-gyp\bin\node-gyp.js"
+          node $gyp install
       - name: Build Node.js prebuilds
         # Every platform npm installs on, not only the host: check_node_prebuilds and
         # check_npm_package read the whole directory.
