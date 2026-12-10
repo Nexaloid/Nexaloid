@@ -13,6 +13,8 @@ from __future__ import annotations
 
 import shutil
 import subprocess
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from zig_build import build_core
 import sys
 from pathlib import Path
 
@@ -47,23 +49,12 @@ def stage(prefix: Path, tag: str, target: str) -> list[str]:
         # A static archive, not the import library plus a DLL: cgo on Windows links through mingw,
         # which reads `.a`, and a consumer should not have to deploy a DLL beside its executable.
         archive = directory / "libnexaloid.a"
-        built = subprocess.run(
-            [
-                "zig", "build-lib",
-                "-target", target,
-                "-O", "ReleaseFast",
-                "-static", "-lc", "-fcompiler-rt",
-                f"-femit-bin={archive}",
-                str(CORE / "src" / "nexaloid_ffi.zig"),
-            ],
-            cwd=CORE,
-            capture_output=True,
-            text=True,
-        )
-        if built.returncode == 0 and archive.is_file():
+        installed = prefix / "lib" / "libnexaloid.a"
+        if installed.is_file():
+            shutil.copy2(installed, archive)
+            if shutil.which("ranlib"):
+                subprocess.run(["ranlib", str(archive)], capture_output=True, check=False)
             staged.append("libnexaloid.a (static)")
-        else:
-            print(f"{tag:14} the static archive did not build: {(built.stderr or '').strip()[-160:]}")
     return staged
 
 

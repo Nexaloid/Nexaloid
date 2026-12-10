@@ -1,7 +1,5 @@
 const std = @import("std");
-const c = @cImport({
-    @cInclude("nexaloid.h");
-});
+const c = @import("c");
 
 pub const Mode = enum(c.NxMode) {
     accurate = c.NX_MODE_ACCURATE,
@@ -86,7 +84,7 @@ pub const Tokenizer = struct {
         var out: std.ArrayListUnmanaged(Token) = .empty;
         errdefer out.deinit(allocator);
         var ctx = TokenCtx{ .allocator = allocator, .text = text, .out = &out };
-        if (c.nx_tokenize(self.engine, text.ptr, text.len, @intFromEnum(mode), onToken, &ctx) != c.NX_OK) return error.Nexaloid;
+        if (c.nx_tokenize(self.engine, text.ptr, text.len, @backingInt(mode), onToken, &ctx) != c.NX_OK) return error.Nexaloid;
         return out;
     }
 };
@@ -107,7 +105,7 @@ fn onToken(token_ptr: [*c]const c.NxToken, _: [*c]const u8, _: usize, user_data:
         .start_char = token.start_char,
         .end_char = token.end_char,
         .pos_id = token.pos_id,
-        .source = @enumFromInt(token.source),
+        .source = @fromBackingInt(@intCast(token.source)),
         .flags = token.flags,
         .script = token.script,
         .score = token.score,

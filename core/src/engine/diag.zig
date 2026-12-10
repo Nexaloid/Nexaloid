@@ -9,7 +9,7 @@ const std = @import("std");
 
 pub const max_len = 512;
 
-threadlocal var buffer: [max_len]u8 = [_]u8{0} ** max_len;
+threadlocal var buffer: [max_len]u8 = @splat(0);
 threadlocal var len: usize = 0;
 
 /// Record a message for the calling thread. The newest message wins.
@@ -56,8 +56,8 @@ test "the channel keeps the newest message and is NUL-terminated" {
 }
 
 test "an over-long message is truncated, not dropped" {
-    const long = "x" ** 400;
-    set("{s}{s}", .{ long, long });
+    const long: [400]u8 = @splat('x');
+    set("{s}{s}", .{ long[0..], long[0..] });
     const text = std.mem.span(get());
     try std.testing.expect(text.len > 0);
     try std.testing.expect(text.len < max_len);

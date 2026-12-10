@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import os
 import json
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -105,31 +106,25 @@ def build_plugin(out_path: Path) -> None:
     )
 
 
+def core_plugin_path(stem: str) -> Path:
+    """Where `zig build plugins` installs a provider binary."""
+    if sys.platform == "win32":
+        return ROOT / "core" / "zig-out" / "bin" / f"{stem}.dll"
+    prefix = "lib" if sys.platform != "darwin" else "lib"
+    suffix = ".dylib" if sys.platform == "darwin" else ".so"
+    return ROOT / "core" / "zig-out" / "lib" / f"{prefix}{stem}{suffix}"
+
+
 def build_hmm_plugin(out_path: Path) -> None:
-    subprocess.run(
-        [
-            "zig",
-            "build-lib",
-            "-O",
-            "ReleaseFast",
-            "-mcpu",
-            "baseline",
-            "-dynamic",
-            "-lc",
-            f"-femit-bin={out_path}",
-            str(ROOT / "tools" / "hmm_lattice_plugin.zig"),
-        ],
-        check=True,
-    )
+    # Zig 0.17 removed @cImport, so the provider is built by the build system with
+    # the translated `c` module rather than a bare `zig build-lib` invocation.
+    subprocess.run(["zig", "build", "plugins"], cwd=ROOT / "core", check=True)
+    shutil.copyfile(core_plugin_path("nexaloid_plugin_hmm_lattice"), out_path)
 
 
 def test_hmm_plugin() -> None:
-    # The provider is not part of `zig build test` (it is a standalone build-lib
-    # target), so its own unit tests have to be invoked explicitly or they never run.
-    subprocess.run(
-        ["zig", "test", "-lc", str(ROOT / "tools" / "hmm_lattice_plugin.zig")],
-        check=True,
-    )
+    # Provider unit tests are a build step because they need the translated `c` module.
+    subprocess.run(["zig", "build", "test-plugins"], cwd=ROOT / "core", check=True)
 
 
 def build_lib_plugin(source: Path, out_path: Path) -> None:
@@ -232,21 +227,8 @@ def assert_token_hooks(tmp_path: Path) -> None:
 
 
 def build_entity_plugin(out_path: Path) -> None:
-    subprocess.run(
-        [
-            "zig",
-            "build-lib",
-            "-O",
-            "ReleaseFast",
-            "-mcpu",
-            "baseline",
-            "-dynamic",
-            "-lc",
-            f"-femit-bin={out_path}",
-            str(ROOT / "tools" / "entity_bmes_plugin.zig"),
-        ],
-        check=True,
-    )
+    subprocess.run(["zig", "build", "plugins"], cwd=ROOT / "core", check=True)
+    shutil.copyfile(core_plugin_path("nexaloid_plugin_entity_bmes"), out_path)
 
 
 def assert_plugin_tokenizer(tokenizer: Tokenizer) -> None:

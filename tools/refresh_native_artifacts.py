@@ -21,6 +21,8 @@ import platform
 import shutil
 import subprocess
 import sys
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from zig_build import build_plugins, plugin_file
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -147,21 +149,10 @@ def copy_core(suffix: str, name: str) -> None:
 
 def build_plugin(source_name: str, stem: str, suffix: str) -> Path:
     out = NATIVE / f"{stem}{suffix}"
-    subprocess.run(
-        [
-            "zig",
-            "build-lib",
-            "-O",
-            "ReleaseFast",
-            "-mcpu",
-            "baseline",
-            "-dynamic",
-            "-lc",
-            f"-femit-bin={out}",
-            str(ROOT / "tools" / source_name),
-        ],
-        check=True,
-    )
+    result = build_plugins(ROOT / "core" / "zig-out")
+    if result.returncode != 0:
+        raise SystemExit((result.stderr or "").strip()[-300:])
+    shutil.copy2(plugin_file(ROOT / "core" / "zig-out", stem), out)
     return out
 
 

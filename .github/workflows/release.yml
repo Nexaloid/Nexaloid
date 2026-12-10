@@ -49,7 +49,7 @@ jobs:
       - name: Set up Zig
         uses: ./.github/actions/setup-zig
         with:
-          version: 0.16.0
+          version: 0.17.1
       - name: Set up Python
         uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
         with:
@@ -111,7 +111,7 @@ jobs:
       - name: Set up Zig
         uses: ./.github/actions/setup-zig
         with:
-          version: 0.16.0
+          version: 0.17.1
       - name: Build native library
         if: runner.os == 'Linux'
         run: zig build -Doptimize=ReleaseFast -Dcpu=baseline -Dtarget=${{ matrix.target.zig_target }}
@@ -275,7 +275,7 @@ jobs:
       - name: Set up Zig
         uses: ./.github/actions/setup-zig
         with:
-          version: 0.16.0
+          version: 0.17.1
       - name: Build native library
         run: zig build -Doptimize=ReleaseFast -Dcpu=baseline -Dtarget=${{ matrix.target.zig_target }}
         working-directory: ${{ github.workspace }}/core
@@ -525,7 +525,7 @@ jobs:
       - name: Set up Zig
         uses: ./.github/actions/setup-zig
         with:
-          version: 0.16.0
+          version: 0.17.1
       - name: Set up Rust
         run: rustup toolchain install stable --profile minimal
       - name: Build native runtime
@@ -554,7 +554,7 @@ jobs:
       - name: Set up Zig
         uses: ./.github/actions/setup-zig
         with:
-          version: 0.16.0
+          version: 0.17.1
       - name: Set release version
         run: python tools/set_release_version.py "${{ github.event_name == 'workflow_dispatch' && inputs.version || github.ref_name }}" --scope "${{ github.event_name == 'workflow_dispatch' && inputs.scope || 'all' }}"
       - name: Stage Cargo data
@@ -782,7 +782,7 @@ jobs:
       - name: Set up Zig
         uses: ./.github/actions/setup-zig
         with:
-          version: 0.16.0
+          version: 0.17.1
       - name: Build native library
         if: runner.os == 'Linux'
         run: zig build -Doptimize=ReleaseFast -Dcpu=baseline -Dtarget=${{ matrix.target.zig_target }}

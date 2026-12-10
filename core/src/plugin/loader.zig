@@ -1,8 +1,6 @@
 const std = @import("std");
 const builtin = @import("builtin");
-const c = if (builtin.os.tag == .windows) @cImport({
-    @cInclude("windows.h");
-}) else struct {};
+const c = @import("c");
 const lattice_mod = @import("../lattice/lattice.zig");
 const types = @import("../types.zig");
 
@@ -166,7 +164,7 @@ pub const LoadedPlugin = struct {
                 .start_char = edge.start_char,
                 .end_char = edge.end_char,
                 .score = edge.score,
-                .source = @intFromEnum(edge.source),
+                .source = @backingInt(edge.source),
                 .flags = edge.flags,
             };
         }
@@ -197,7 +195,7 @@ pub const LoadedPlugin = struct {
                 .start_char = token.start_char,
                 .end_char = token.end_char,
                 .score = token.score,
-                .source = @intFromEnum(token.source),
+                .source = @backingInt(token.source),
                 .flags = token.flags,
             };
             keep[index] = 1;
@@ -252,7 +250,7 @@ pub const LoadedPlugin = struct {
                 .start_char = token.start_char,
                 .end_char = token.end_char,
                 .score = token.score,
-                .source = @intFromEnum(token.source),
+                .source = @backingInt(token.source),
                 .flags = token.flags,
             };
         }
@@ -326,7 +324,7 @@ fn onExpansion(token_index: usize, replacement: *const NxPluginEdge, user_data: 
 pub fn load(allocator: std.mem.Allocator, path: [*:0]const u8, config_json: ?[*:0]const u8) !LoadedPlugin {
     const abs_path = std.fs.path.resolve(allocator, &.{std.mem.span(path)}) catch return error.PluginOpenFailed;
     defer allocator.free(abs_path);
-    const abs_path_z = allocator.dupeZ(u8, abs_path) catch return error.OutOfMemory;
+    const abs_path_z = allocator.dupeSentinel(u8, abs_path, 0) catch return error.OutOfMemory;
     defer allocator.free(abs_path_z);
 
     var lib = DynamicLibrary.open(abs_path_z) catch return error.PluginOpenFailed;
@@ -477,19 +475,19 @@ fn maxCandidateCount(char_len: usize) usize {
 
 test "plugin thread-safe flag comes from the config JSON" {
     const allocator = std.testing.allocator;
-    const enabled = try allocator.dupeZ(u8, "{\"artifact\":\"x.nxhmm\",\"thread_safe\":true}");
+    const enabled = try allocator.dupeSentinel(u8, "{\"artifact\":\"x.nxhmm\",\"thread_safe\":true}", 0);
     defer allocator.free(enabled);
     try std.testing.expect(configDeclaresThreadSafe(allocator, enabled.ptr));
 
-    const disabled = try allocator.dupeZ(u8, "{\"artifact\":\"x.nxhmm\"}");
+    const disabled = try allocator.dupeSentinel(u8, "{\"artifact\":\"x.nxhmm\"}", 0);
     defer allocator.free(disabled);
     try std.testing.expect(!configDeclaresThreadSafe(allocator, disabled.ptr));
 
-    const wrong_type = try allocator.dupeZ(u8, "{\"thread_safe\":1}");
+    const wrong_type = try allocator.dupeSentinel(u8, "{\"thread_safe\":1}", 0);
     defer allocator.free(wrong_type);
     try std.testing.expect(!configDeclaresThreadSafe(allocator, wrong_type.ptr));
 
-    const plain_path = try allocator.dupeZ(u8, "x.nxhmm");
+    const plain_path = try allocator.dupeSentinel(u8, "x.nxhmm", 0);
     defer allocator.free(plain_path);
     try std.testing.expect(!configDeclaresThreadSafe(allocator, plain_path.ptr));
 

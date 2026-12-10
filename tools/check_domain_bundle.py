@@ -18,6 +18,8 @@ import subprocess
 import sys
 import tempfile
 from pathlib import Path
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from zig_build import build_plugins, plugin_file
 
 ROOT = Path(__file__).resolve().parents[1]
 if sys.platform == "win32":
@@ -47,21 +49,11 @@ def platform_key() -> str:
 
 
 def build_plugin(out: Path) -> None:
-    subprocess.run(
-        [
-            "zig",
-            "build-lib",
-            "-O",
-            "ReleaseFast",
-            "-mcpu",
-            "baseline",
-            "-dynamic",
-            "-lc",
-            f"-femit-bin={out}",
-            str(ROOT / "tools" / "entity_bmes_plugin.zig"),
-        ],
-        check=True,
-    )
+    prefix = ROOT / ".work" / "domain-bundle-plugin"
+    result = build_plugins(prefix)
+    if result.returncode != 0:
+        raise SystemExit((result.stderr or "").strip()[-300:])
+    shutil.copy2(plugin_file(prefix, "nexaloid_plugin_entity_bmes"), out)
 
 
 def sha256(path: Path) -> str:
@@ -100,7 +92,7 @@ def main() -> int:
             "name": "nexaloid-test-domain",
             "domain": "testdomain",
             "version": "0.1.0",
-            "compat": {"core": ">=2.0,<3", "plugin_abi": 2, "artifact_format": "nxbmes.v3"},
+            "compat": {"core": ">=2.0,<3", "plugin_abi": 4, "artifact_format": "nxbmes.v3"},
             "dict": {"path": "dict/testdomain.tsv", "terms": 2, "sha256": sha256(dict_path)},
             "entity": {"path": f"entity/{artifact.name}", "sha256": sha256(artifact), "min_margin": 35.0},
             "plugins": [

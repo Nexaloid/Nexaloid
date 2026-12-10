@@ -1,17 +1,6 @@
 const std = @import("std");
 const builtin = @import("builtin");
-const c = if (builtin.os.tag == .windows) @cImport({
-    @cInclude("stdio.h");
-    @cInclude("string.h");
-    @cInclude("windows.h");
-}) else @cImport({
-    @cInclude("stdio.h");
-    @cInclude("string.h");
-    @cInclude("fcntl.h");
-    @cInclude("unistd.h");
-    @cInclude("sys/mman.h");
-    @cInclude("sys/stat.h");
-});
+const c = @import("c");
 const tokenizer_mod = @import("tokenizer.zig");
 const rule_matcher = @import("matcher/rule_matcher.zig");
 const bundle_mod = @import("plugin/bundle.zig");
@@ -236,7 +225,7 @@ export fn nx_engine_new_with_profile(
                 error.Io => "a file could not be read",
                 error.OutOfMemory => "out of memory",
                 else => "rejected",
-            }});
+            } });
         }
         return statusFromError(err);
     };
@@ -326,7 +315,7 @@ export fn nx_engine_add_lexicon(
         diag.set("cannot add a lexicon for {s}: {s}", .{ tag, switch (err) {
             error.OutOfMemory => "out of memory",
             else => "rejected",
-        }});
+        } });
         return statusFromError(err);
     };
     if (out_index) |out| out.* = @intCast(index);
@@ -404,7 +393,7 @@ export fn nx_load_language_pack(
                 error.Io => "a file could not be read",
                 error.OutOfMemory => "out of memory",
                 else => "rejected",
-            }});
+            } });
         }
         return statusFromError(err);
     };
@@ -522,7 +511,7 @@ fn loadLanguagePack(engine: *NxEngine, dir: []const u8, options_json: ?[*:0]cons
         try verifyPackHash(mem, dir, relative, manifest.dict_sha256);
         const path = try bundle_mod.joinPath(mem, dir, relative);
         defer mem.free(path);
-        const path_z = try mem.dupeZ(u8, path);
+        const path_z = try mem.dupeSentinel(u8, path, 0);
         defer mem.free(path_z);
         const kind: DictTarget.Kind = switch (target_kind) {
             .base => .base,
@@ -568,7 +557,7 @@ fn loadLanguagePack(engine: *NxEngine, dir: []const u8, options_json: ?[*:0]cons
 fn readPackFile(mem: std.mem.Allocator, dir: []const u8, relative: []const u8) ![]u8 {
     const path = try bundle_mod.joinPath(mem, dir, relative);
     defer mem.free(path);
-    const path_z = try mem.dupeZ(u8, path);
+    const path_z = try mem.dupeSentinel(u8, path, 0);
     defer mem.free(path_z);
     return bundle_mod.readFile(mem, path_z.ptr) catch error.Io;
 }
@@ -582,7 +571,7 @@ fn verifyPackHash(
     const want = expected orelse return;
     const path = try bundle_mod.joinPath(mem, dir, relative);
     defer mem.free(path);
-    const path_z = try mem.dupeZ(u8, path);
+    const path_z = try mem.dupeSentinel(u8, path, 0);
     defer mem.free(path_z);
     const digest = bundle_mod.sha256File(path_z.ptr) catch return error.Io;
     var hex_buffer: [64]u8 = undefined;
@@ -604,7 +593,7 @@ export fn nx_engine_profile_tag_for_script(
 ) callconv(.c) ?[*:0]const u8 {
     const ptr = engine orelse return null;
     if (script_id >= lang.script_count) return null;
-    const profile = ptr.tokenizer.profileForScript(@enumFromInt(script_id));
+    const profile = ptr.tokenizer.profileForScript(@fromBackingInt(@intCast(script_id)));
     return profile.tag.ptr;
 }
 
@@ -946,7 +935,7 @@ fn loadDomainBundle(engine: *NxEngine, release_dir: []const u8, options_json: ?[
 
     const manifest_path = try bundle_mod.joinPath(mem_allocator, release_dir, "release.json");
     defer mem_allocator.free(manifest_path);
-    const manifest_path_z = try mem_allocator.dupeZ(u8, manifest_path);
+    const manifest_path_z = try mem_allocator.dupeSentinel(u8, manifest_path, 0);
     defer mem_allocator.free(manifest_path_z);
 
     const manifest_text = bundle_mod.readFile(mem_allocator, manifest_path_z.ptr) catch
@@ -991,7 +980,7 @@ fn loadDomainBundle(engine: *NxEngine, release_dir: []const u8, options_json: ?[
         if (manifest.dict_path) |relative| {
             const dict_path = try bundle_mod.joinPath(mem_allocator, release_dir, relative);
             defer mem_allocator.free(dict_path);
-            const dict_path_z = try mem_allocator.dupeZ(u8, dict_path);
+            const dict_path_z = try mem_allocator.dupeSentinel(u8, dict_path, 0);
             defer mem_allocator.free(dict_path_z);
             try loadDictFile(engine, dict_path_z.ptr, .{ .kind = .domain });
         }
@@ -1012,7 +1001,7 @@ fn loadDomainBundle(engine: *NxEngine, release_dir: []const u8, options_json: ?[
     for (manifest.plugins) |spec| {
         const plugin_path = try bundle_mod.joinPath(mem_allocator, release_dir, spec.path);
         defer mem_allocator.free(plugin_path);
-        const plugin_path_z = try mem_allocator.dupeZ(u8, plugin_path);
+        const plugin_path_z = try mem_allocator.dupeSentinel(u8, plugin_path, 0);
         defer mem_allocator.free(plugin_path_z);
 
         if (options.verify) {
@@ -1027,7 +1016,7 @@ fn loadDomainBundle(engine: *NxEngine, release_dir: []const u8, options_json: ?[
 
         const config = try buildBundlePluginConfig(mem_allocator, release_dir, spec);
         defer mem_allocator.free(config);
-        const config_z = try mem_allocator.dupeZ(u8, config);
+        const config_z = try mem_allocator.dupeSentinel(u8, config, 0);
         defer mem_allocator.free(config_z);
 
         const status = loadPluginLocked(engine, plugin_path_z.ptr, config_z.ptr);
@@ -1737,7 +1726,7 @@ fn toAbiToken(edge: types.NxEdge, byte_base: u32, char_base: u32) NxToken {
         .end_char = char_base + edge.end_char,
         .word_id = edge.word_id,
         .pos_id = edge.pos_id,
-        .source = @intFromEnum(edge.source),
+        .source = @backingInt(edge.source),
         .flags = edge.flags,
         .script = edge.script,
         .score = edge.score,
@@ -1993,7 +1982,7 @@ fn mapFileReadOnly(path: [*:0]const u8) !MappedFile {
     // `mmap` returns a page-aligned view; `@alignCast` states that, which `@ptrCast` cannot.
     const mapped: []align(std.heap.page_size_min) const u8 = @as(
         [*]align(std.heap.page_size_min) const u8,
-        @alignCast(@ptrCast(view)),
+        @ptrCast(@alignCast(view)),
     )[0..size];
     return .{ .data = mapped, .file = {}, .mapping = {}, .aligned = mapped };
 }
@@ -2462,10 +2451,10 @@ fn batchWorker(
 
 fn modeFromAbi(mode: c_int) ?tokenizer_mod.Mode {
     return switch (mode) {
-        @intFromEnum(NxMode.accurate) => .accurate,
-        @intFromEnum(NxMode.full) => .full,
-        @intFromEnum(NxMode.search) => .search,
-        @intFromEnum(NxMode.recall_search) => .recall_search,
+        @backingInt(NxMode.accurate) => .accurate,
+        @backingInt(NxMode.full) => .full,
+        @backingInt(NxMode.search) => .search,
+        @backingInt(NxMode.recall_search) => .recall_search,
         else => null,
     };
 }
@@ -2493,7 +2482,7 @@ test "batch joins started workers when a later spawn fails" {
         test_spawn_count = 0;
     }
 
-    const status = nx_tokenize_batch(engine, &texts, &lengths, texts.len, @intFromEnum(NxMode.accurate), 2, struct {
+    const status = nx_tokenize_batch(engine, &texts, &lengths, texts.len, @backingInt(NxMode.accurate), 2, struct {
         fn callback(_: u32, _: *const NxToken, _: [*]const u8, _: usize, _: ?*anyopaque) callconv(.c) void {}
     }.callback, null);
     try std.testing.expectEqual(NxStatus.internal, status);
@@ -2534,7 +2523,7 @@ test "dictionary words reject empty and non-finite scores" {
 }
 
 test "binary dictionary rejects excessive counts before slicing" {
-    var data = [_]u8{0} ** (dict_magic_v5.len + 12);
+    var data: [dict_magic_v5.len + 12]u8 = @splat(0);
     @memcpy(data[0..dict_magic_v5.len], dict_magic_v5);
     std.mem.writeInt(u32, data[8..12], 0, .little);
     std.mem.writeInt(u32, data[12..16], max_dict_states + 1, .little);

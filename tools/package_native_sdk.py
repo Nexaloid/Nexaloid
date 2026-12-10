@@ -2,9 +2,14 @@ from __future__ import annotations
 
 import argparse
 import shutil
+import subprocess
+import sys
 import tempfile
 import zipfile
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from zig_build import build_core, build_plugins
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -46,27 +51,11 @@ def build_root(platform: str) -> Path:
     if built.returncode != 0:
         raise SystemExit(f"the core did not build for {platform}: {(built.stderr or '').strip()[-200:]}")
 
-    suffix = ".dll" if platform.startswith("windows") else ".dylib" if platform.startswith("darwin") else ".so"
-    for stem in ("hmm_lattice", "entity_bmes"):
-        out = prefix / "lib" / f"nexaloid_plugin_{stem}{suffix}"
-        provider = subprocess.run(
-            [
-                "zig", "build-lib",
-                "-target", target,
-                "-O", "ReleaseFast",
-                "-mcpu", "baseline",
-                "-dynamic", "-lc",
-                f"-femit-bin={out}",
-                str(ROOT / "tools" / f"{stem}_plugin.zig"),
-            ],
-            cwd=ROOT,
-            capture_output=True,
-            text=True,
+    providers = build_plugins(prefix, target=target)
+    if providers.returncode != 0:
+        raise SystemExit(
+            f"providers did not build for {platform}: {(providers.stderr or '').strip()[-200:]}"
         )
-        if provider.returncode != 0:
-            raise SystemExit(
-                f"provider {stem} did not build for {platform}: {(provider.stderr or '').strip()[-200:]}"
-            )
     return prefix
 
 
@@ -84,23 +73,14 @@ def build_static_archive(platform: str) -> "Path | None":
     target = prefix / "lib" / "libnexaloid.a"
     # Always rebuild: a cached archive outlived a signature change and the static example then
     # linked a library with a different ABI, failing with an unexplained invalid-config status.
-    target.parent.mkdir(parents=True, exist_ok=True)
-    built = subprocess.run(
-        [
-            "zig", "build-lib",
-            "-target", ZIG_TARGETS[platform],
-            "-O", "ReleaseFast",
-            "-static", "-lc", "-fcompiler-rt",
-            f"-femit-bin={target}",
-            str(ROOT / "core" / "src" / "nexaloid_ffi.zig"),
-        ],
-        cwd=ROOT,
-        capture_output=True,
-        text=True,
-    )
+    built = build_core(prefix, target=ZIG_TARGETS[platform])
     if built.returncode != 0 or not target.is_file():
         print(f"static archive for {platform} did not build: {(built.stderr or '').strip()[-160:]}")
         return None
+    # Zig 0.17 writes an archive without an armap; MinGW ld refuses it ("archive has no index").
+    # ranlib is part of the MinGW toolchain that links this archive.
+    if shutil.which("ranlib"):
+        subprocess.run(["ranlib", str(target)], capture_output=True, check=False)
     return target
 
 
@@ -228,15 +208,18 @@ def package_name(version: str, platform: str, language: str) -> str:
 
 ZIG_README = """# Zig module
 
-`nexaloid.zig` wraps the C ABI in `@cImport`; it needs this package's `include/` and `lib/`.
+Zig 0.17 removed `@cImport`: `nexaloid.zig` imports the translated C module as `c`. Translate
+this package's header first, then map both modules:
 
+    zig translate-c -lc -Iinclude include/nexaloid.h > c.zig
     zig build-exe --dep nexaloid \\
         -Mroot=examples/zig/tokenize.zig \\
-        -Mnexaloid=zig/nexaloid.zig \\
+        --dep c -Mnexaloid=zig/nexaloid.zig \\
+        -Mc=c.zig \\
         -lc -Iinclude -Llib -lnexaloid \\
         -femit-bin=tokenize
 
-`-lc` is not optional: `nexaloid.zig` uses `@cImport` and calls libc, and Zig links libc only when
+`-lc` is not optional: the translation and the module call libc, and Zig links libc only when
 asked. Without it the program links and then crashes at address 0 on the first libc call.
 
 Set `LD_LIBRARY_PATH=lib` (Linux), `DYLD_LIBRARY_PATH=lib` (macOS), or put `nexaloid.dll`

@@ -1,4 +1,4 @@
-﻿//! Language profiles: the data half of "multilingual".
+//! Language profiles: the data half of "multilingual".
 //!
 //! A profile never contains code. It declares which scripts a language owns, how
 //! its units are allowed to be cut, which folding turns text into a match key,
@@ -366,7 +366,7 @@ pub fn parse(backing: std.mem.Allocator, text: []const u8) ParseError!*Owned {
     if (source.ngrams.min < 2 or source.ngrams.max < source.ngrams.min) return ParseError.InvalidProfile;
 
     owned.profile = .{
-        .tag = arena.dupeZ(u8, source.tag) catch return ParseError.OutOfMemory,
+        .tag = arena.dupeSentinel(u8, source.tag, 0) catch return ParseError.OutOfMemory,
         .name = arena.dupe(u8, source.name) catch return ParseError.OutOfMemory,
         .scripts = scripts,
         .segmentation = segmentation,
@@ -748,16 +748,16 @@ pub fn find(tag: []const u8) ?*const Profile {
 }
 
 /// Number of Unicode script ids, i.e. the width of the routing tables.
-pub const script_count = @typeInfo(lookup.Script).@"enum".fields.len;
+pub const script_count = @typeInfo(lookup.Script).@"enum".field_names.len;
 
 /// Script id -> index into `builtin`, resolved at compile time. Without it every
 /// unit of a spaced script rescanned the whole profile list, which is why English
 /// throughput was half of Chinese.
 const script_owner: [script_count]?usize = blk: {
-    var table: [script_count]?usize = .{null} ** script_count;
+    var table: [script_count]?usize = @splat(null);
     for (&builtin, 0..) |*profile, index| {
         for (profile.scripts) |script_value| {
-            const slot = @intFromEnum(script_value);
+            const slot = @backingInt(script_value);
             if (table[slot] == null) table[slot] = index;
         }
     }
@@ -769,7 +769,7 @@ pub fn forScript(script_value: lookup.Script, preferred: ?*const Profile) *const
     if (preferred) |profile| {
         if (profile.owns(script_value)) return profile;
     }
-    if (script_owner[@intFromEnum(script_value)]) |index| return &builtin[index];
+    if (script_owner[@backingInt(script_value)]) |index| return &builtin[index];
     return &fallback;
 }
 
@@ -811,7 +811,7 @@ test "profiles parse from JSON and reject bad policy" {
 }
 
 test "script names resolve by UCD name or enum spelling" {
-    try std.testing.expectEqual(@as(u16, @intFromEnum(lookup.Script.latin)), @intFromEnum(lookup.scriptFromName("Latin").?));
+    try std.testing.expectEqual(@as(u16, @backingInt(lookup.Script.latin)), @backingInt(lookup.scriptFromName("Latin").?));
     try std.testing.expectEqual(lookup.Script.latin, lookup.scriptFromName("latin").?);
     try std.testing.expectEqual(lookup.Script.old_italic, lookup.scriptFromName("Old-Italic").?);
     try std.testing.expect(lookup.scriptFromName("Klingon") == null);

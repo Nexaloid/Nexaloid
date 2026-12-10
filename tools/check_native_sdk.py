@@ -260,9 +260,34 @@ def run_host_examples() -> list[str]:
             binary = sdk / ("example.exe" if platform.startswith("windows") else "example")
             library = sdk / "lib" / ("nexaloid.lib" if platform.startswith("windows") else "libnexaloid.a")
             if language == "zig":
+                # 0.17 removed @cImport: translate the SDK header and hand the same module
+                # to the binding that build.zig would create.
+                translated = subprocess.run(
+                    [
+                        "zig", "translate-c", "-lc",
+                        f"-I{sdk / 'include'}",
+                        str(sdk / "include" / "nexaloid.h"),
+                    ],
+                    cwd=sdk,
+                    capture_output=True,
+                    text=True,
+                    encoding="utf-8",
+                    errors="replace",
+                )
+                if translated.returncode != 0:
+                    problems.append(f"zig: the header did not translate: {(translated.stderr or '').strip()[-140:]}")
+                    continue
+                c_module = sdk / "c.zig"
+                c_module.write_text(translated.stdout, encoding="utf-8")
                 command = [
                     compiler,
-                    *flags,
+                    "build-exe",
+                    "--dep", "nexaloid",
+                    "-Mroot=examples/zig/tokenize.zig",
+                    "--dep", "c",
+                    "-Mnexaloid=zig/nexaloid.zig",
+                    f"-Mc={c_module}",
+                    "-lc",
                     f"-I{sdk / 'include'}",
                     f"-L{sdk / 'lib'}",
                     "-lnexaloid",

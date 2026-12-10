@@ -1,14 +1,6 @@
 const std = @import("std");
 const builtin = @import("builtin");
-const c = if (builtin.os.tag == .windows) @cImport({
-    // MinGW fortify wrappers trip Zig 0.16 translate-c in ReleaseSafe.
-    @cDefine("_FORTIFY_SOURCE", "0");
-    @cInclude("windows.h");
-}) else @cImport({
-    @cInclude("fcntl.h");
-    @cInclude("sys/mman.h");
-    @cInclude("unistd.h");
-});
+const c = @import("c");
 
 const abi_version = 4;
 // Date-versioned: providers are not registry packages, so the readable form is used.
@@ -19,7 +11,7 @@ const dict_magic = "NXDICT1\x00";
 const state_count = 5;
 const state_names = [_][]const u8{ "O", "B", "M", "E", "S" };
 const Weights = [state_count]f32;
-const zero_weights = [_]f32{0.0} ** state_count;
+const zero_weights: [state_count]f32 = @splat(0.0);
 const default_score_per_char: f32 = 3.0;
 const default_edge_penalty: f32 = 10.0;
 const default_min_margin: f32 = 35.0;
@@ -97,10 +89,10 @@ const NgramTable = struct {
 
 const char_feature_count = 5;
 const missing_feature = std.math.maxInt(u32);
-const missing_char_features = [_]u32{missing_feature} ** char_feature_count;
+const missing_char_features: [char_feature_count]u32 = @splat(missing_feature);
 const CharFeatures = [char_feature_count]u32;
 const CharFeatureWeights = struct {
-    values: [char_feature_count]Weights = [_]Weights{zero_weights} ** char_feature_count,
+    values: [char_feature_count]Weights = @splat(zero_weights),
     present: u8 = 0,
 };
 const missing_char_feature_weights = CharFeatureWeights{};
@@ -203,7 +195,7 @@ const ProposalGate = struct {
         const groups = try allocator.alloc(Group, count);
         errdefer allocator.free(groups);
         @memset(groups, .{});
-        var first_pages = [_]u16{0} ** 256;
+        var first_pages: [256]u16 = @splat(0);
         var page_count: usize = 0;
         for (slots) |stored_key| {
             if (stored_key == 0) continue;
@@ -319,7 +311,7 @@ const EntityGate = struct {
     prefix_bloom: [bloom_bits / 8]u8,
 
     fn init(dict: Dict) EntityGate {
-        var out = EntityGate{ .prefix_bloom = [_]u8{0} ** (bloom_bits / 8) };
+        var out = EntityGate{ .prefix_bloom = @splat(0) };
         for (1..dict.check.len) |state_index| {
             var state: u32 = @intCast(state_index);
             var reversed: [3]u32 = undefined;
@@ -375,7 +367,7 @@ const CharClass = enum(u8) {
     eos2,
 };
 
-const char_class_count = @typeInfo(CharClass).@"enum".fields.len;
+const char_class_count = @typeInfo(CharClass).@"enum".field_names.len;
 const char_class_names = [_][]const u8{ "HAN", "DIGIT", "LATIN", "SPACE", "OTHER", "PUNCT", "<BOS1>", "<BOS2>", "<EOS1>", "<EOS2>" };
 
 const FixedFeatures = struct {
@@ -756,7 +748,7 @@ fn parseConfig(config_z: [*:0]const u8) !Config {
         .string => |value| value,
         else => return error.BadConfig,
     };
-    const artifact_z = try allocator.dupeZ(u8, artifact);
+    const artifact_z = try allocator.dupeSentinel(u8, artifact, 0);
     errdefer allocator.free(artifact_z);
     var out = Config{ .artifact_path = artifact_z, .owned_artifact_path = artifact_z };
     if (object.get("score_per_char")) |value| out.score_per_char = @floatCast(numberValue(value) orelse return error.BadConfig);
@@ -982,7 +974,7 @@ fn provideSegment(
     var current_class = charClass(chars, @intCast(segment_start));
     for (emissions, 0..) |*scores, local_index| {
         const right_class = charClass(chars, @as(isize, @intCast(segment_start + local_index)) + 1);
-        scores.* = plugin.model.fixed.class_context[@intFromEnum(left_class)][@intFromEnum(current_class)][@intFromEnum(right_class)];
+        scores.* = plugin.model.fixed.class_context[@backingInt(left_class)][@backingInt(current_class)][@backingInt(right_class)];
         left_class = current_class;
         current_class = right_class;
     }
@@ -993,13 +985,13 @@ fn provideSegment(
     const transitions = plugin.model.fixed.transitions;
 
     // Lexicon extraction reuses the backpointer allocation as scratch; clear it before Viterbi.
-    @memset(back, [_]u8{0} ** state_count);
-    var previous = [_]f32{-std.math.inf(f32)} ** state_count;
+    @memset(back, @as([state_count]u8, @splat(0)));
+    var previous: [state_count]f32 = @splat(-std.math.inf(f32));
     const initial_transition = if (segment_start == 0) transitions[0] else transitions[1];
     for ([_]usize{ 0, 1, 4 }) |state| previous[state] = emissions[0][state] + initial_transition[state];
-    back[0] = [_]u8{0} ** state_count;
+    back[0] = @splat(0);
     for (1..segment.len) |position| {
-        var current = [_]f32{-std.math.inf(f32)} ** state_count;
+        var current: [state_count]f32 = @splat(-std.math.inf(f32));
         current[0] = bestTransition(previous, transitions, emissions[position][0], 0, .{ 0, 3, 4 }, &back[position][0]);
         current[1] = bestTransition(previous, transitions, emissions[position][1], 1, .{ 0, 3, 4 }, &back[position][1]);
         current[2] = bestTransition(previous, transitions, emissions[position][2], 2, .{ 1, 2 }, &back[position][2]);

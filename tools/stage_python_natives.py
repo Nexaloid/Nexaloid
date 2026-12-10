@@ -14,6 +14,8 @@ from __future__ import annotations
 import shutil
 import subprocess
 import sys
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from zig_build import build_plugins, plugin_file
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -52,28 +54,22 @@ def host_tag() -> str:
 def build_plugin(source: Path, target: str, destination: Path) -> bool:
     if not source.is_file():
         return False
-    built = subprocess.run(
-        [
-            "zig", "build-lib",
-            "-target", target,
-            "-O", "ReleaseFast",
-            "-mcpu", "baseline",
-            "-dynamic", "-lc",
-            f"-femit-bin={destination}",
-            str(source),
-        ],
-        cwd=ROOT,
-        capture_output=True,
-        text=True,
-    )
+    prefix = ROOT / ".work" / "python-native" / target / "plugins"
+    built = build_plugins(prefix, target=target)
     if built.returncode != 0:
         print(f"    plugin {source.stem}: {(built.stderr or '').strip()[-140:]}")
-    return built.returncode == 0
+        return False
+    stem = "nexaloid_plugin_" + source.stem.removesuffix("_plugin")
+    shutil.copy2(plugin_file(prefix, stem, target=target), destination)
+    return True
 
 
 def main() -> int:
     failures = 0
     host = host_tag()
+    host_plugins = build_plugins(CORE / "zig-out")
+    if host_plugins.returncode != 0:
+        print(f"the host plugins did not build: {(host_plugins.stderr or '').strip()[-160:]}")
 
     for tag, (target, library_name) in TARGETS.items():
         directory = NATIVE / tag

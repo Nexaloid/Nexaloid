@@ -228,7 +228,7 @@ test "UAX #15 conformance: NFC and NFKC" {
     var allocator = std.testing.allocator;
     var lines = std.mem.splitScalar(u8, conformance, '\n');
     var checked: usize = 0;
-    var fields = [_]std.ArrayListUnmanaged(u32){.empty} ** 5;
+    var fields: [5]std.ArrayListUnmanaged(u32) = @splat(.empty);
     defer for (&fields) |*field| field.deinit(allocator);
 
     while (lines.next()) |raw| {

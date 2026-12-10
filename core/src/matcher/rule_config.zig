@@ -9,7 +9,7 @@ pub const RuleId = enum(u5) {
     ascii_term,
 };
 
-pub const rule_count = @typeInfo(RuleId).@"enum".fields.len;
+pub const rule_count = @typeInfo(RuleId).@"enum".field_names.len;
 pub const all_rules_mask: u32 = (1 << rule_count) - 1;
 pub const default_scores = [_]f32{ 300.0, 300.0, 300.0, 300.0, 300.0, 300.0, 300.0, 3.0 };
 

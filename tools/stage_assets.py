@@ -6,6 +6,8 @@ import shutil
 import subprocess
 import sys
 from pathlib import Path
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from zig_build import build_plugins, plugin_file
 
 from platform_tag import platform_tag
 
@@ -160,23 +162,11 @@ def ensure_plugin_libs(
             and marker.read_text(encoding="utf-8").strip() == digest
         ):
             continue
-        command = [
-            "zig",
-            "build-lib",
-            "-O",
-            "ReleaseFast",
-            "-mcpu",
-            "baseline",
-            "-dynamic",
-            "-lc",
-            "--name",
-            f"nexaloid_plugin_{stem}",
-        ]
-        if zig_target is not None:
-            command.extend(("-target", zig_target))
-        command.append(str(source))
-        subprocess.run(command, cwd=ROOT, check=True)
-        emitted = ROOT / (name if target_platform.startswith("windows-") else f"lib{name}")
+        prefix = ROOT / "core" / "zig-out"
+        result = build_plugins(prefix, target=zig_target)
+        if result.returncode != 0:
+            raise SystemExit((result.stderr or "").strip()[-300:])
+        emitted = plugin_file(prefix, f"nexaloid_plugin_{stem}", target=zig_target)
         copy_file(emitted, out_dir / name)
         marker.write_text(digest + "\n", encoding="utf-8")
     libs = plugin_libs(target_platform)

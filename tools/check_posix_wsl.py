@@ -21,6 +21,8 @@ import shutil
 import subprocess
 import sys
 from pathlib import Path
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from zig_build import build_plugins
 
 ROOT = Path(__file__).resolve().parents[1]
 # A per-process suffix for everything a run writes inside WSL. Fixed names were shared by concurrent
@@ -232,29 +234,11 @@ def main() -> int:
     # The provider plugins are built for the host only, so their Linux copies go stale and a test
     # fails with an ABI mismatch that says nothing about the code under test. Cross-build them here,
     # with the host Zig, so the POSIX run starts from current artefacts.
-    for plugin in ("hmm_lattice_plugin", "entity_bmes_plugin"):
-        source = ROOT / "tools" / f"{plugin}.zig"
-        if not source.is_file():
-            continue
-        target = prefix / "lib" / f"nexaloid_plugin_{plugin.removesuffix('_plugin')}.so"
-        built = subprocess.run(
-            [
-                "zig", "build-lib",
-                "-target", "x86_64-linux-gnu",
-                "-O", "ReleaseFast",
-                "-mcpu", "baseline",
-                "-dynamic", "-lc",
-                f"-femit-bin={target}",
-                str(source),
-            ],
-            cwd=ROOT,
-            capture_output=True,
-            text=True,
-        )
-        if built.returncode == 0:
-            print(f"plugin   built {target.name}")
-        else:
-            print(f"plugin   FAILED {plugin}: {(built.stderr or '').strip()[-200:]}")
+    plugins = build_plugins(prefix, target="x86_64-linux-gnu", optimize="ReleaseFast")
+    if plugins.returncode == 0:
+        print("plugin   built the Linux providers")
+    else:
+        print(f"plugin   FAILED: {(plugins.stderr or '').strip()[-300:]}")
 
     suite_names = args.suite or sorted(SUITES) + sorted(SHELL_SUITES) + ["go", "rust"]
     root = wsl_path(ROOT)

@@ -32,7 +32,7 @@ pub const SequencePart = struct {
     literal: []u32 = &.{},
     min_len: u32 = 1,
     max_len: u32 = 1,
-    charset: [128]bool = [_]bool{false} ** 128,
+    charset: [128]bool = @splat(false),
 
     pub fn deinit(self: *SequencePart, allocator: std.mem.Allocator) void {
         allocator.free(self.literal);
@@ -54,7 +54,7 @@ pub const CustomRule = struct {
     must_contain: std.ArrayListUnmanaged([]u8) = .empty,
     units: std.ArrayListUnmanaged([]u8) = .empty,
     parts: std.ArrayListUnmanaged(SequencePart) = .empty,
-    charset: [128]bool = [_]bool{false} ** 128,
+    charset: [128]bool = @splat(false),
     left: []u32 = &.{},
     right: []u32 = &.{},
 

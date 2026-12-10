@@ -15,9 +15,7 @@
 
 const std = @import("std");
 const builtin = @import("builtin");
-const c = @cImport({
-    @cInclude("stdio.h");
-});
+const c = @import("c");
 
 /// Release schemas this loader understands.
 ///

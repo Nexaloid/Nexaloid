@@ -109,10 +109,26 @@ def check_zig(binding: str, code: str, work: Path) -> str | None:
     mapped = "nexaloid" in code
     command = ["zig", "build-obj", f"-femit-bin={work / 'snippet.o'}"]
     if mapped:
+        # The binding imports a translated `c` module (0.17 removed `@cImport`), so the
+        # snippet check has to hand it the same translation the build system would make.
+        translated = run(
+            [
+                "zig", "translate-c", "-lc",
+                "-I", str(ROOT / "core" / "include"),
+                str(ROOT / "core" / "include" / "nexaloid.h"),
+            ],
+            work,
+        )
+        if translated.returncode != 0:
+            return f"c translation failed: {(translated.stderr or '').strip()[-160:]}"
+        c_module = work / "c.zig"
+        c_module.write_text(translated.stdout, encoding="utf-8")
         command += [
             "--dep", "nexaloid",
             "-Mroot=" + str(source),
+            "--dep", "c",
             "-Mnexaloid=" + str(ROOT / "bindings" / "zig" / "nexaloid.zig"),
+            "-Mc=" + str(c_module),
         ]
     else:
         command.append(str(source))

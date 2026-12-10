@@ -133,7 +133,7 @@ test "manifest parsing rejects incomplete bigram declarations" {
 
 test "bigram decoding checks size and finiteness" {
     const allocator = std.testing.allocator;
-    var bytes = [_]u8{0} ** 16;
+    var bytes: [16]u8 = @splat(0);
     std.mem.writeInt(u32, bytes[0..4], @bitCast(@as(f32, -2.5)), .little);
     var table = try decodeBigram(allocator, &bytes, 2, 2);
     defer table.deinit(allocator);

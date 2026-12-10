@@ -1,16 +1,6 @@
 const std = @import("std");
 const builtin = @import("builtin");
-const c = if (builtin.os.tag == .windows) @cImport({
-    @cInclude("stdio.h");
-    @cInclude("string.h");
-    @cInclude("windows.h");
-}) else @cImport({
-    @cInclude("fcntl.h");
-    @cInclude("string.h");
-    @cInclude("sys/mman.h");
-    @cInclude("sys/stat.h");
-    @cInclude("unistd.h");
-});
+const c = @import("c");
 
 // ABI v2 gives the provider the scanner's character view, which removes a second
 // UTF-8 decode and a per-call allocation from every nx_plugin_provide_candidates.
@@ -187,7 +177,7 @@ const TrieEdge = struct {
 };
 
 var cache_mutex: std.atomic.Mutex = .unlocked;
-var cached_models: [max_cached_models]?*Model = [_]?*Model{null} ** max_cached_models;
+var cached_models: [max_cached_models]?*Model = @splat(null);
 
 export fn nx_plugin_init(config_json: ?[*:0]const u8, out_plugin: *?*anyopaque) c_int {
     const config_z = config_json orelse return 1;
@@ -274,7 +264,7 @@ fn parseConfig(config_z: [*:0]const u8) !Config {
     defer parsed.deinit();
     const object = parsed.value.object;
     const artifact = (object.get("artifact") orelse return error.BadConfig).string;
-    const artifact_z = try allocator.dupeZ(u8, artifact);
+    const artifact_z = try allocator.dupeSentinel(u8, artifact, 0);
     var max_unknown_len: ?u32 = null;
     if (object.get("max_unknown_len")) |value| {
         const raw = numberValue(value) orelse return error.BadConfig;
@@ -337,7 +327,7 @@ fn lockCache() void {
 }
 
 fn loadModel(path: []const u8) !*Model {
-    const path_z = try allocator.dupeZ(u8, path);
+    const path_z = try allocator.dupeSentinel(u8, path, 0);
     errdefer allocator.free(path_z);
 
     var mapping = try mapFileReadOnly(path_z.ptr);
@@ -818,7 +808,7 @@ test "parseArtifact rejects malformed images" {
     try std.testing.expectError(error.BadArtifact, parseArtifact(""));
     try std.testing.expectError(error.BadArtifact, parseArtifact("this is not an nxhmm image but it is long enough"));
 
-    var emissions = [_]Emission{ testEmission(cp_jing, .{ 0, 0, 0, 0 }) };
+    var emissions = [_]Emission{testEmission(cp_jing, .{ 0, 0, 0, 0 })};
     var source = longWordModel(emissions[0..]);
     const image = try testArtifact(&source, &.{"北京"});
     defer allocator.free(image);

@@ -21,6 +21,8 @@ import argparse
 import re
 import shutil
 import subprocess
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from zig_build import build_plugins, plugin_file
 import sys
 from pathlib import Path
 
@@ -101,24 +103,12 @@ def build_core(crate: str, target: str, prefix: Path) -> None:
     )
 
 
-def build_plugin(source_name: str, output: Path, target: str) -> None:
-    subprocess.run(
-        [
-            "zig",
-            "build-lib",
-            "-O",
-            "ReleaseFast",
-            "-mcpu",
-            "baseline",
-            "-dynamic",
-            "-lc",
-            f"-femit-bin={output}",
-            "-target",
-            target,
-            str(ROOT / "tools" / source_name),
-        ],
-        check=True,
-    )
+def build_plugin(stem: str, output: Path, target: str) -> None:
+    prefix = WORK / "plugins" / target.replace("-", "_")
+    result = build_plugins(prefix, target=target)
+    if result.returncode != 0:
+        raise SystemExit((result.stderr or "").strip()[-300:])
+    shutil.copy2(plugin_file(prefix, stem, target=target), output)
 
 
 def refresh(crate: str, version: bytes) -> None:
@@ -151,7 +141,7 @@ def refresh(crate: str, version: bytes) -> None:
         existing = shim_artifact(crate, f"{stem}{suffix}")
         if not existing.is_file():
             continue
-        build_plugin(source_name, existing, target)
+        build_plugin(stem, existing, target)
         if existing.stat().st_size == 0:
             raise SystemExit(f"{crate}: plugin {existing.name} is empty")
         print(f"{crate:15} {existing.name} -> {existing.stat().st_size:>9} bytes")
