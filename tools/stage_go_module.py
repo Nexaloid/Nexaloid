@@ -13,10 +13,11 @@ from __future__ import annotations
 
 import shutil
 import subprocess
-sys.path.insert(0, str(Path(__file__).resolve().parent))
-from zig_build import build_core
 import sys
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from zig_build import build_core
 
 ROOT = Path(__file__).resolve().parents[1]
 MODULE = ROOT / "bindings" / "go" / "nexaloid"

@@ -21,10 +21,11 @@ import argparse
 import re
 import shutil
 import subprocess
-sys.path.insert(0, str(Path(__file__).resolve().parent))
-from zig_build import build_plugins, plugin_file
 import sys
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from zig_build import build_plugins, plugin_file
 
 ROOT = Path(__file__).resolve().parents[1]
 RUST = ROOT / "bindings" / "rust"

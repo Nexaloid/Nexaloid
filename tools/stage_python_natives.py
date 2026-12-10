@@ -14,9 +14,10 @@ from __future__ import annotations
 import shutil
 import subprocess
 import sys
+from pathlib import Path
+
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from zig_build import build_plugins, plugin_file
-from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 NATIVE = ROOT / "bindings" / "python" / "src" / "nexaloid" / "native"
