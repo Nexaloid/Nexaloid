@@ -10,9 +10,10 @@ package nexaloid
 #cgo linux,arm64 LDFLAGS: -L${SRCDIR}/lib/linux-arm64 -lnexaloid
 #cgo darwin,amd64 LDFLAGS: -L${SRCDIR}/lib/darwin-x64 -lnexaloid
 #cgo darwin,arm64 LDFLAGS: -L${SRCDIR}/lib/darwin-arm64 -lnexaloid
-// The static archive needs the Windows system libraries the core calls through libc, and the
-// quadrature math routines Zig emits for 128-bit float rounding; mingw supplies both.
-#cgo windows,amd64 LDFLAGS: -L${SRCDIR}/lib/windows-x64 -lnexaloid -lntdll -lquadmath
+// Windows links the import library inside the module and loads `nexaloid.dll` from the same
+// directory (or PATH). The static archive is not used here: Zig 0.17's compiler-rt references
+// `roundf128`, which MinGW's libgcc/libquadmath do not define.
+#cgo windows,amd64 LDFLAGS: -L${SRCDIR}/lib/windows-x64 -lnexaloid
 #include <stdlib.h>
 #include "nexaloid.h"
 

@@ -38,24 +38,25 @@ def stage(prefix: Path, tag: str, target: str) -> list[str]:
     if directory.exists():
         shutil.rmtree(directory)
     directory.mkdir(parents=True)
-    source = prefix / "lib"
     staged: list[str] = []
-    for name in ("libnexaloid.a",):
-        artifact = source / name
-        if artifact.is_file():
-            shutil.copy2(artifact, directory / name)
-            staged.append(name)
 
-    if tag.startswith("windows") and not (directory / "libnexaloid.a").is_file():
-        # A static archive, not the import library plus a DLL: cgo on Windows links through mingw,
-        # which reads `.a`, and a consumer should not have to deploy a DLL beside its executable.
-        archive = directory / "libnexaloid.a"
-        installed = prefix / "lib" / "libnexaloid.a"
-        if installed.is_file():
-            shutil.copy2(installed, archive)
-            if shutil.which("ranlib"):
-                subprocess.run(["ranlib", str(archive)], capture_output=True, check=False)
-            staged.append("libnexaloid.a (static)")
+    if tag.startswith("windows"):
+        # Import library plus the DLL, not the static archive: Zig 0.17's bundled compiler-rt
+        # references `roundf128`, which MinGW's libgcc/libquadmath do not define, so a cgo link
+        # against `libnexaloid.a` fails in the consumer's toolchain. The DLL carries that runtime
+        # itself, and the import library is what mingw's `-lnexaloid` resolves.
+        import_lib = prefix / "lib" / "nexaloid.lib"
+        dll = prefix / "bin" / "nexaloid.dll"
+        if import_lib.is_file() and dll.is_file():
+            shutil.copy2(import_lib, directory / "libnexaloid.dll.a")
+            shutil.copy2(dll, directory / "nexaloid.dll")
+            staged.extend(["libnexaloid.dll.a", "nexaloid.dll"])
+        return staged
+
+    artifact = prefix / "lib" / "libnexaloid.a"
+    if artifact.is_file():
+        shutil.copy2(artifact, directory / "libnexaloid.a")
+        staged.append("libnexaloid.a")
     return staged
 
 

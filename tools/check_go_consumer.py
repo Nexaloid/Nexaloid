@@ -102,6 +102,12 @@ def main() -> int:
         return 1
 
     binary = consumer / ("consumer.exe" if sys.platform == "win32" else "consumer")
+    if sys.platform == "win32":
+        # The module links the DLL import library; put the DLL beside the consumer like a user
+        # deploying the module would.
+        dll = module_copy / "lib" / "windows-x64" / "nexaloid.dll"
+        if dll.is_file():
+            shutil.copy2(dll, consumer / dll.name)
     run = subprocess.run(
         [str(binary)],
         cwd=consumer,
