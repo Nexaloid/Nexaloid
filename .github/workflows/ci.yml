@@ -340,6 +340,13 @@ jobs:
         run: |
           python tools/stage_assets.py --data-only
           python tools/stage_assets.py --node-addon
+      - name: Stage crate and Go-module data
+        # The Rust crates and the Go module carry their own dictionary and model copies; both are
+        # derived, gitignored, and a fresh clone has neither. Without this the crates' build
+        # scripts fail and check_go_module reports the dictionary missing.
+        run: |
+          python tools/stage_assets.py --rust-data-only
+          python tools/stage_go_module.py
       - name: Run binding checks
         # The regression suite skips this gate on a fresh clone (no staged natives). Running it
         # here is what keeps `check_bindings` from being a check only the maintainer's machine sees.
