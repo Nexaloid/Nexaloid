@@ -266,7 +266,15 @@ def main() -> int:
     if args.stage_prebuilds:
         stage_prebuilds()
         # The host prebuild alone leaves Linux and macOS npm users unable to install at all.
-        if not stage_cross_prebuilds(headers):
+        # `headers` was only assigned on the zig fallback, so a node-gyp build crashed here with
+        # UnboundLocalError on Linux CI, where node-gyp succeeds.
+        cross_headers = find_headers()
+        if cross_headers is None:
+            raise SystemExit(
+                "node headers not found for the cross prebuilds: set NODE_HEADERS_DIR, or unpack "
+                f"https://nodejs.org/dist/v{sys.version.split()[0]}/ into {WORK}/"
+            )
+        if not stage_cross_prebuilds(cross_headers):
             return 1
     return 0
 
