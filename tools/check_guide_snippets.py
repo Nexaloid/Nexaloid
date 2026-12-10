@@ -32,6 +32,11 @@ def main() -> int:
     args = parser.parse_args()
 
     if not args.guide.is_file():
+        if args.guide == DEFAULT_GUIDE:
+            # The guide lives in the historical NexaloidDocs checkout, which a fresh clone does not
+            # have. Treat a missing sibling like documented-state does: report it, do not fail.
+            print(f"skipping the guide check: {args.guide} is not checked out")
+            return 0
         print(f"missing guide: {args.guide}")
         return 1
 
