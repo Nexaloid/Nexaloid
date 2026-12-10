@@ -107,12 +107,15 @@ def build_plugin(out_path: Path) -> None:
 
 
 def core_plugin_path(stem: str) -> Path:
-    """Where `zig build plugins` installs a provider binary."""
+    """Where `zig build plugins` installs a provider binary.
+
+    The build installs the normalized name (no `lib` prefix) so the loader and the
+    packaging tools see the same file on every platform.
+    """
     if sys.platform == "win32":
         return ROOT / "core" / "zig-out" / "bin" / f"{stem}.dll"
-    prefix = "lib" if sys.platform != "darwin" else "lib"
     suffix = ".dylib" if sys.platform == "darwin" else ".so"
-    return ROOT / "core" / "zig-out" / "lib" / f"{prefix}{stem}{suffix}"
+    return ROOT / "core" / "zig-out" / "lib" / f"{stem}{suffix}"
 
 
 def build_hmm_plugin(out_path: Path) -> None:
