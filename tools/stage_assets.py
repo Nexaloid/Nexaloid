@@ -22,6 +22,10 @@ PLUGIN_SOURCES = {
 def copy_file(src: Path, dst: Path) -> None:
     if not src.exists():
         raise FileNotFoundError(src)
+    if dst.exists() and src.resolve() == dst.resolve():
+        # The staged file is already the source (the build system now installs providers
+        # straight into core/zig-out/lib, which is also the staging destination).
+        return
     dst.parent.mkdir(parents=True, exist_ok=True)
     shutil.copy2(src, dst)
 
