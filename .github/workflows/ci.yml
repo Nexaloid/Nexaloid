@@ -268,6 +268,95 @@ jobs:
       - name: Regression test packed npm package
         run: python tools/npm_package_regression.py
 
+  bindings-integration:
+    name: Bindings integration
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - uses: ./.github/actions/setup-dictionary
+      - name: Set up Zig
+        uses: ./.github/actions/setup-zig
+        with:
+          version: 0.17.1
+      - name: Set up Python
+        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: "3.11"
+      - name: Set up Node.js
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: "22"
+          package-manager-cache: false
+      - name: Set up Go
+        uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version: "1.22"
+      - name: Set up Rust
+        run: rustup toolchain install stable --profile minimal
+      - name: Build native library
+        run: zig build -Doptimize=ReleaseFast
+        working-directory: core
+      - name: Build plugins
+        run: zig build plugins
+        working-directory: core
+        shell: bash
+      - name: Stage Python natives
+        # `check_bindings` refuses to run until the package carries a native library for this host;
+        # staging every platform also feeds check_python_natives.
+        run: python tools/stage_python_natives.py
+      - name: Build Node.js prebuilds
+        # Every platform npm installs on, not only the host: check_node_prebuilds and
+        # check_npm_package read the whole directory.
+        run: python tools/build_node_addon.py --stage-prebuilds
+      - name: Stage packaged data
+        run: |
+          python tools/stage_assets.py --data-only
+          python tools/stage_assets.py --node-addon
+      - name: Run binding checks
+        # The regression suite skips this gate on a fresh clone (no staged natives). Running it
+        # here is what keeps `check_bindings` from being a check only the maintainer's machine sees.
+        run: python tools/check_bindings.py
+
+  windows-sdk-examples:
+    name: Windows SDK examples (MinGW)
+    runs-on: windows-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - name: Set up Zig
+        uses: ./.github/actions/setup-zig
+        with:
+          version: 0.17.1
+      - name: Set up Python
+        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: "3.11"
+      - uses: ./.github/actions/setup-dictionary
+      - name: Install MinGW
+        uses: msys2/setup-msys2@3c51bf698df1e37b2261f53cb67797b97761185c # v2
+        with:
+          msystem: MINGW64
+          update: false
+          install: mingw-w64-x86_64-gcc
+      - name: Put MinGW on PATH
+        shell: pwsh
+        run: |
+          "C:\msys64\mingw64\bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+          gcc --version
+      - name: Build native library
+        run: zig build -Doptimize=ReleaseFast
+        working-directory: core
+      - name: Build plugins
+        run: zig build plugins
+        working-directory: core
+        shell: bash
+      - name: Build and run the Windows SDK examples
+        # Packages the windows-x64 archive, then links and runs its C, C++ and Zig examples with
+        # the real MinGW toolchain (the Linux cross-build only proves they compile). WSL is absent
+        # on a hosted runner; the check reports that and still runs the host examples.
+        run: python tools/check_native_sdk.py --platform windows-x64 --run-examples
+
   native-sdk-cross-build:
     name: Native SDK cross-build (${{ matrix.target.platform }})
     runs-on: ubuntu-latest
