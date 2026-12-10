@@ -29,6 +29,11 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 
 PLATFORMS = ("linux-x64", "darwin-arm64", "windows-x64")
+DISTRO = "Ubuntu-F"
+# Zig 0.17's std calls ntdll directly (`NtCreateSection`, `RtlExitUserProcess`). The Windows
+# host examples may link either the import library or the static archive depending on what the
+# archive carries, and -lntdll is what both shapes need.
+WINDOWS_LINK_EXTRA = ("-lntdll",)
 
 ELF_MACHINE = {62: "x86_64", 183: "aarch64"}
 MACHO_CPU = {0x0100_0007: "x86_64", 0x0100_000C: "arm64"}
@@ -42,6 +47,22 @@ EXAMPLES = {
         "-Mnexaloid=zig/nexaloid.zig -lc -Iinclude -Llib -lnexaloid -femit-bin=./example"
     ),
 }
+
+
+def wsl_available() -> bool:
+    """True when the distribution the Linux examples run in is installed.
+
+    `wsl.exe` exists on every Windows 10+ machine, so testing for the command alone claimed a
+    Linux runtime that a fresh CI runner does not have.
+    """
+    if shutil.which("wsl") is None:
+        return False
+    listed = subprocess.run(["wsl", "-l", "-q"], capture_output=True, text=True, errors="replace")
+    if listed.returncode != 0:
+        return False
+    # The list is UTF-16 on some builds; strip the NULs before matching.
+    names = [name.strip() for name in listed.stdout.replace("\x00", "").splitlines()]
+    return DISTRO in names
 
 
 def wsl_path(path: Path) -> str:
@@ -129,8 +150,11 @@ def run_examples() -> list[str]:
     that; this can only run where a Linux runtime exists, so it says so when there is none.
     """
     problems: list[str] = []
-    if shutil.which("wsl") is None:
-        return ["examples: WSL is not available, so they were not run"]
+    if not wsl_available():
+        # Not a failure: the host examples still run below, and a machine without the distro has
+        # nothing to run them in. Reporting a problem here made check_native_sdk impossible on CI.
+        print(f"examples: WSL distribution {DISTRO} is not available, so the Linux examples were not run")
+        return problems
 
     work = ROOT / ".work" / f"sdk-examples-{os.getpid()}"
     if work.exists():
@@ -300,6 +324,7 @@ def run_host_examples() -> list[str]:
                     *flags,
                     str(sdk / source),
                     str(library),
+                    *(WINDOWS_LINK_EXTRA if platform.startswith("windows") else ()),
                     "-o",
                     str(binary),
                 ]
@@ -333,22 +358,25 @@ def run_host_examples() -> list[str]:
     return problems
 
 
-STATIC_EXTRA = ["-lntdll", "-lquadmath", "-static-libgcc", "-static-libstdc++"]
-
-
 def run_host_static_examples() -> list[str]:
     """Link the C and C++ examples against the static archive and run them.
 
     The archive used to offer only a DLL on Windows, so deployment meant copying `nexaloid.dll`
     beside every executable. A static archive ships now, and only linking it proves it works: the
     DLL may still be sitting in `lib/` for the shared path.
+
+    Zig 0.17's compiler-rt (bundled into the archive) references `roundf128`, which MinGW's
+    libgcc/libquadmath do not define; `zig cc` links its matching runtime, so the static path uses
+    the Zig driver. The shared/import-library path stays on plain MinGW gcc (`run_host_examples`).
+
+    Windows-only. On ELF hosts `run_host_examples` already links the archive.
     """
-    problems: list[str] = []
     platform = host_platform()
-    compiler = shutil.which("gcc") or shutil.which("g++")
-    cxx = shutil.which("g++")
-    if compiler is None:
-        return [f"{platform}: no C compiler, so the static examples were not run"]
+    if not platform.startswith("windows"):
+        return []
+    if shutil.which("zig") is None:
+        return [f"{platform}: no zig, so the static examples were not run"]
+    problems: list[str] = []
 
     work = ROOT / ".work" / f"sdk-static-examples-{os.getpid()}"
     if work.exists():
@@ -356,12 +384,10 @@ def run_host_static_examples() -> list[str]:
     work.mkdir(parents=True)
 
     builds = {
-        "c": (compiler, [], "examples/c/regression.c"),
-        "cpp": (cxx, ["-std=c++17"], "examples/cpp/regression.cpp"),
+        "c": (["zig", "cc", "-target", "x86_64-windows-gnu"], [], "examples/c/regression.c"),
+        "cpp": (["zig", "c++", "-target", "x86_64-windows-gnu"], ["-std=c++17"], "examples/cpp/regression.cpp"),
     }
     for language, (cc, flags, source) in builds.items():
-        if cc is None:
-            continue
         with tempfile.TemporaryDirectory() as temporary:
             out = Path(temporary)
             subprocess.run(
@@ -392,9 +418,9 @@ def run_host_static_examples() -> list[str]:
             binary = work / f"{language}_static.exe" if platform.startswith("windows") else work / f"{language}_static"
             compiled = subprocess.run(
                 [
-                    cc, f"-I{sdk / 'include'}", *flags,
+                    *cc, f"-I{sdk / 'include'}", *flags,
                     str(sdk / source), str(archive),
-                    *STATIC_EXTRA,
+                    "-lntdll",
                     "-o", str(binary),
                 ],
                 cwd=work,
@@ -432,7 +458,7 @@ def main() -> int:
     parser.add_argument(
         "--run-examples",
         action="store_true",
-        help="also build and run each language example from the archive (needs WSL)",
+        help="also build and run each language example (host examples always; Linux ones when WSL is present)",
     )
     args = parser.parse_args()
 

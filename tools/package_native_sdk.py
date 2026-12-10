@@ -329,6 +329,10 @@ Search preserves every non-whitespace token on the Accurate path, including sing
 - `examples/`: language regression examples
 
 Set the runtime library path to `lib/` before running examples.
+On Windows with MinGW, link the import library `lib/nexaloid.lib` and keep `nexaloid.dll` beside
+the executable. For a single static executable link `lib/libnexaloid.a` with `zig cc -lntdll`:
+Zig 0.17's compiler-rt references `roundf128`, which MinGW's libgcc/libquadmath do not define, so
+the plain MinGW driver cannot link that archive.
 If `lib/` contains `nexaloid_plugin_hmm_lattice.*`, load it with `data/hmm/bmes_hmm_wordhub_lattice.nxhmm` as the plugin config path.
 For score calibration, pass JSON such as `{{"artifact":"data/hmm/bmes_hmm_wordhub_lattice.nxhmm","hmm_score":-14.0,"lexicon_score":-5.0,"thread_safe":true}}`.
 Always prefer the JSON form over a bare path: `thread_safe` can only be declared in JSON, and a plugin loaded without it forces batch tokenization to stay serialized (measured ~1.45x slower on an 8-thread batch).
