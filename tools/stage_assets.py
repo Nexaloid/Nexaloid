@@ -220,12 +220,16 @@ def stage_rust_data() -> None:
 
     The text form ships because it compresses to 3.8 MB. The binary form is 78 MB and compresses to
     9.9 MB, which is what pushed nexaloid-sys to 10.02 MB against crates.io's 10 MB limit.
+
+    The facade crate packages the entity artifact too (`include = ["data/entity/**"]`); the release
+    workflow stages that copy by hand, and without it `cargo package --list` omits the model.
     """
     pkg = ROOT / "bindings/rust/nexaloid-data"
     copy_dict(pkg / "data/dict", include_text=True)
     (pkg / "data/dict/nexaloid.nxdict").unlink(missing_ok=True)
     copy_hmm(pkg / "data/hmm")
     copy_entity(pkg / "data/entity")
+    copy_entity(ROOT / "bindings/rust/nexaloid/data/entity")
 
 
 def stage_rust(
