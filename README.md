@@ -35,7 +35,9 @@ correctly for each of these without a separate build:
 `ja` and `th` need a **language pack** — a directory of lexicon data downloaded from that language's
 repository release — to reach their measured quality. Without it they still tokenize, but the profile
 alone is coarse (Japanese 0.5025 vs 0.9471, Thai 0.0566 vs 0.8480 boundary F1), and the Python
-binding warns once when that happens. The pack is loaded explicitly:
+binding warns once when that happens. `km`, `lo` and `my` ship as pilot packs (`v0.1.0`): each passes
+its L1 gate against silver labels, and silver is not human gold, which is why they stay at 0.x. The
+pack is loaded explicitly:
 
 ```python
 from nexaloid import Tokenizer
@@ -117,6 +119,9 @@ downloads — they are not shipped inside the wheel:
 | Chinese dictionary | `pip install nexaloid-data`, or `dict-v<version>` from [NexaloidDict releases](https://github.com/Nexaloid/NexaloidDict/releases) | `Tokenizer()` |
 | Japanese pack 1.0.0 | [`nexaloid-pack-ja-1.0.0.zip`](https://github.com/Nexaloid/NexaloidJapanese/releases/latest/download/nexaloid-pack-ja-1.0.0.zip) | `Tokenizer(language="ja").load_language_pack(<dir>)` |
 | Thai pack 1.0.0 | [`nexaloid-pack-th-1.0.0.zip`](https://github.com/Nexaloid/NexaloidThai/releases/latest/download/nexaloid-pack-th-1.0.0.zip) | `Tokenizer(language="th").load_language_pack(<dir>)` |
+| Khmer pilot pack 0.1.0 | [`nexaloid-pack-km-0.1.0.zip`](https://github.com/Nexaloid/NexaloidKhmer/releases/latest/download/nexaloid-pack-km-0.1.0.zip) | `Tokenizer(language="km").load_language_pack(<dir>)` |
+| Lao pilot pack 0.1.0 | [`nexaloid-pack-lo-0.1.0.zip`](https://github.com/Nexaloid/NexaloidLao/releases/latest/download/nexaloid-pack-lo-0.1.0.zip) | `Tokenizer(language="lo").load_language_pack(<dir>)` |
+| Myanmar pilot pack 0.1.0 | [`nexaloid-pack-my-0.1.0.zip`](https://github.com/Nexaloid/NexaloidMyanmar/releases/latest/download/nexaloid-pack-my-0.1.0.zip) | `Tokenizer(language="my").load_language_pack(<dir>)` |
 | finance bundle | [NexaloidFinance releases](https://github.com/Nexaloid/NexaloidFinance/releases) | `Tokenizer.load_domain_bundle(<dir>)`, on a core that satisfies the bundle's `compat.core` |
 
 Every zip ships a `manifest.json` and a `.sha256`; a pack is a directory, so extract it once and

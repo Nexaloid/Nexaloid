@@ -19,9 +19,9 @@ Nexaloid 是一个中文分词运行时。核心用 Zig 实现，提供稳定的
 | `ja` | 汉字、假名 | lattice；已发布的语言包在 [`NexaloidJapanese`](https://github.com/Nexaloid/NexaloidJapanese) |
 | `ko` | 谚文 | 词典；谚文音节保持完整 |
 | `th` | 泰文 | lattice；已发布的语言包在 [`NexaloidThai`](https://github.com/Nexaloid/NexaloidThai) |
-| `km` | 高棉文 | **本版本无词典** —— 按簇切分 |
-| `lo` | 老挝文 | **本版本无词典** —— 按簇切分 |
-| `my` | 缅甸文 | **本版本无词典** —— 按簇切分 |
+| `km` | 高棉文 | lattice；pilot 语言包已发布（`v0.1.0`，silver 金标）在 [`NexaloidKhmer`](https://github.com/Nexaloid/NexaloidKhmer) |
+| `lo` | 老挝文 | lattice；pilot 语言包已发布（`v0.1.0`，silver 金标）在 [`NexaloidLao`](https://github.com/Nexaloid/NexaloidLao) |
+| `my` | 缅甸文 | lattice；pilot 语言包已发布（`v0.1.0`，silver 金标）在 [`NexaloidMyanmar`](https://github.com/Nexaloid/NexaloidMyanmar) |
 | `en` | 拉丁 | 树库式标点：`it.` 切成 `it` + `.`，缩写保留句点 |
 | `de` `fr` `es` `vi` `tr` | 拉丁 | 逐语言折叠，含土耳其有点/无点 `i` |
 | `ru` | 西里尔 | 词保持完整 |
@@ -30,7 +30,7 @@ Nexaloid 是一个中文分词运行时。核心用 Zig 实现，提供稳定的
 | `he` | 希伯来 | 词保持完整 |
 | `hi` | 天城文 | 连字绝不拆开 |
 
-`ja` 与 `th` 需要**语言包**（从对应语言仓的 release 下载的词典数据目录）才能达到测得的质量。不带包也能分词，但只有 profile 时粒度很粗（日语 0.5025 对 0.9471、泰语 0.0566 对 0.8480，边界 F1），Python 绑定遇到这种情况会警告一次。语言包需要显式加载：
+`ja` 与 `th` 需要**语言包**（从对应语言仓的 release 下载的词典数据目录）才能达到测得的质量。不带包也能分词，但只有 profile 时粒度很粗（日语 0.5025 对 0.9471、泰语 0.0566 对 0.8480，边界 F1），Python 绑定遇到这种情况会警告一次。`km`、`lo`、`my` 的 pilot 包（`v0.1.0`）同样需要显式加载：它们各自过了对 silver 标注的 L1 门，但 silver 不是人工金标，所以停在 0.x。语言包需要显式加载：
 
 ```python
 tokenizer = Tokenizer(language="ja")
@@ -105,6 +105,9 @@ finally:
 | 中文词典 | `pip install nexaloid-data`，或 [NexaloidDict releases](https://github.com/Nexaloid/NexaloidDict/releases) 的 `dict-v<版本>` | `Tokenizer()` |
 | 日语包 1.0.0 | [`nexaloid-pack-ja-1.0.0.zip`](https://github.com/Nexaloid/NexaloidJapanese/releases/latest/download/nexaloid-pack-ja-1.0.0.zip) | `Tokenizer(language="ja").load_language_pack(<目录>)` |
 | 泰语包 1.0.0 | [`nexaloid-pack-th-1.0.0.zip`](https://github.com/Nexaloid/NexaloidThai/releases/latest/download/nexaloid-pack-th-1.0.0.zip) | `Tokenizer(language="th").load_language_pack(<目录>)` |
+| 高棉语 pilot 包 0.1.0 | [`nexaloid-pack-km-0.1.0.zip`](https://github.com/Nexaloid/NexaloidKhmer/releases/latest/download/nexaloid-pack-km-0.1.0.zip) | `Tokenizer(language="km").load_language_pack(<目录>)` |
+| 老挝语 pilot 包 0.1.0 | [`nexaloid-pack-lo-0.1.0.zip`](https://github.com/Nexaloid/NexaloidLao/releases/latest/download/nexaloid-pack-lo-0.1.0.zip) | `Tokenizer(language="lo").load_language_pack(<目录>)` |
+| 缅甸语 pilot 包 0.1.0 | [`nexaloid-pack-my-0.1.0.zip`](https://github.com/Nexaloid/NexaloidMyanmar/releases/latest/download/nexaloid-pack-my-0.1.0.zip) | `Tokenizer(language="my").load_language_pack(<目录>)` |
 | 金融领域包 | [NexaloidFinance releases](https://github.com/Nexaloid/NexaloidFinance/releases) | `Tokenizer.load_domain_bundle(<目录>)`，且核心需满足包声明的 `compat.core` |
 
 每个 zip 都带 `manifest.json` 与 `.sha256`。语言包解压后是一个目录，把它传给 `load_language_pack`。
