@@ -1,6 +1,8 @@
 package nexaloid
 
 import (
+	"fmt"
+	"os"
 	"path/filepath"
 	"runtime"
 )
@@ -21,6 +23,13 @@ func DefaultDictPath() string {
 
 // NewDefault builds a tokenizer on the bundled dictionary, the way the Python `Tokenizer()` and the
 // Rust `new_default()` do.
+//
+// A module published without its data directory is the failure this guards: the core reports a bare
+// `io error`, which sends the reader to the tokenizer instead of to the missing file.
 func NewDefault() (*Tokenizer, error) {
-	return New(DefaultDictPath())
+	path := DefaultDictPath()
+	if _, err := os.Stat(path); err != nil {
+		return nil, fmt.Errorf("bundled dictionary missing at %s: %w (reinstall the module, the data ships with it)", path, err)
+	}
+	return New(path)
 }

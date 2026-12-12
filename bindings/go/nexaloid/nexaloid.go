@@ -3,17 +3,16 @@ package nexaloid
 /*
 // The header and the library live inside the module: these paths used to reach into
 // `../../../core/zig-out`, which only resolves in a development checkout, so `go get` produced a
-// package that could not compile. Linux and macOS link the static archive, which leaves a consumer
-// with no shared library to install and no LD_LIBRARY_PATH to set.
+// package that could not compile. Every platform links a static archive, so a consumer has no
+// shared library to install and no PATH/LD_LIBRARY_PATH to set. Windows needs `-lquadmath` and
+// `-lntdll` because Zig's compiler-rt calls `roundf128`, which MinGW's runtime does not define;
+// `roundf128_shim.c` supplies it from libquadmath's `roundq`.
 #cgo CFLAGS: -I${SRCDIR}/include
 #cgo linux,amd64 LDFLAGS: -L${SRCDIR}/lib/linux-x64 -lnexaloid
 #cgo linux,arm64 LDFLAGS: -L${SRCDIR}/lib/linux-arm64 -lnexaloid
 #cgo darwin,amd64 LDFLAGS: -L${SRCDIR}/lib/darwin-x64 -lnexaloid
 #cgo darwin,arm64 LDFLAGS: -L${SRCDIR}/lib/darwin-arm64 -lnexaloid
-// Windows links the import library inside the module and loads `nexaloid.dll` from the same
-// directory (or PATH). The static archive is not used here: Zig 0.17's compiler-rt references
-// `roundf128`, which MinGW's libgcc/libquadmath do not define.
-#cgo windows,amd64 LDFLAGS: -L${SRCDIR}/lib/windows-x64 -lnexaloid
+#cgo windows,amd64 LDFLAGS: -L${SRCDIR}/lib/windows-x64 -lnexaloid -lquadmath -lntdll
 #include <stdlib.h>
 #include "nexaloid.h"
 

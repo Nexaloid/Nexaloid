@@ -876,11 +876,99 @@ jobs:
       - name: Publish to npm
         run: npm publish "$GITHUB_WORKSPACE"/dist/npm/*.tgz --provenance --access public
 
+  go_module:
+    name: Go module gate
+    runs-on: ubuntu-latest
+    needs: ci_gate
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          fetch-depth: 0
+      - name: Set up Zig
+        uses: ./.github/actions/setup-zig
+        with:
+          version: 0.17.1
+      - name: Set up Go
+        uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version: "1.22"
+      - name: Check the module version matches its published tag
+        shell: bash
+        run: |
+          version="$(cat bindings/go/VERSION)"
+          tag="bindings/go/v${version}"
+          if ! git rev-parse -q --verify "refs/tags/${tag}" >/dev/null; then
+            echo "::error::${tag} does not exist yet. After this release is green, publish it: git tag ${tag} && git push origin ${tag}"
+            exit 1
+          fi
+          if ! git diff --quiet "${tag}" HEAD -- bindings/go; then
+            echo "::error::bindings/go changed since ${tag}; bump bindings/go/VERSION and publish a new module tag"
+            git diff --stat "${tag}" HEAD -- bindings/go || true
+            exit 1
+          fi
+      - name: Stage the module exactly as consumers receive it
+        # The dictionary and the per-platform archives are committed on purpose: a Go module is
+        # fetched from git, so .gitignore would make NewDefault() unreachable for every consumer.
+        run: python tools/stage_go_module.py
+      - name: Build a consumer that has nothing but `go get`'s inputs
+        shell: bash
+        run: |
+          work="$(mktemp -d)"
+          cat > "$work/go.mod" <<EOF
+          module probe
+
+          go 1.22
+
+          require github.com/Nexaloid/Nexaloid/bindings/go v0.0.0
+
+          replace github.com/Nexaloid/Nexaloid/bindings/go => $GITHUB_WORKSPACE/bindings/go
+          EOF
+          cat > "$work/main.go" <<'EOF'
+          package main
+
+          import (
+              "encoding/json"
+              "fmt"
+              "os"
+
+              "github.com/Nexaloid/Nexaloid/bindings/go/nexaloid"
+          )
+
+          func main() {
+              tokenizer, err := nexaloid.NewDefault()
+              if err != nil {
+                  fmt.Fprintln(os.Stderr, "new:", err)
+                  os.Exit(1)
+              }
+              defer tokenizer.Close()
+              tokens, err := tokenizer.Tokenize("南京市长江大桥", nexaloid.Accurate)
+              if err != nil {
+                  fmt.Fprintln(os.Stderr, "tokenize:", err)
+                  os.Exit(1)
+              }
+              texts := make([]string, len(tokens))
+              for index, token := range tokens {
+                  texts[index] = token.Text
+              }
+              data, _ := json.Marshal(texts)
+              fmt.Println(string(data))
+          }
+          EOF
+          cd "$work"
+          output="$(go run .)"
+          echo "consumer tokens: $output"
+          python - "$output" <<'PY'
+          import json, sys
+          if json.loads(sys.argv[1]) != ["南京市", "长江大桥"]:
+              raise SystemExit(f"unexpected tokens from the module consumer: {sys.argv[1]}")
+          PY
+
   release-summary:
     name: Write release summary
     runs-on: ubuntu-latest
     if: always()
-    needs: [ci_gate, pypi, cargo, npm, github-release, release-evidence, language-release-branches, rust_portability_smoke]
+    needs: [ci_gate, pypi, cargo, npm, github-release, release-evidence, language-release-branches, rust_portability_smoke, go_module]
     steps:
       - name: Write package results
         run: |
@@ -892,6 +980,7 @@ jobs:
             echo "| PyPI | ${{ needs.pypi.result }} |"
             echo "| Cargo | ${{ needs.cargo.result }} |"
             echo "| Rust clean-directory smoke | ${{ needs.rust_portability_smoke.result }} |"
+            echo "| Go module | ${{ needs.go_module.result }} |"
             echo "| npm | ${{ needs.npm.result }} |"
             echo "| Checksums, SBOM, provenance | ${{ needs.release-evidence.result }} |"
             echo "| GitHub native SDK | ${{ needs.github-release.result }} |"

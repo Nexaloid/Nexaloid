@@ -2,9 +2,10 @@
 """Put the core library and header inside the Go module, so `go get` brings them along.
 
 The cgo directives reached outside the module (`-L../../../core/zig-out/lib`), which only resolves
-in a development checkout; a module consumer got a package that could not compile. Linux and macOS
-get a **static** archive, so a consumer has no shared library to install and no `LD_LIBRARY_PATH`
-to set; Windows uses the import library plus the DLL beside it.
+in a development checkout; a module consumer got a package that could not compile. Every platform
+now gets a **static** archive, so a consumer has no shared library to install and no
+PATH/LD_LIBRARY_PATH to set. Windows additionally needs the `roundf128` shim that ships in the
+package, because Zig's compiler-rt calls a libquadmath function MinGW spells differently.
 
     python tools/stage_go_module.py
 """
@@ -41,16 +42,12 @@ def stage(prefix: Path, tag: str, target: str) -> list[str]:
     staged: list[str] = []
 
     if tag.startswith("windows"):
-        # Import library plus the DLL, not the static archive: Zig 0.17's bundled compiler-rt
-        # references `roundf128`, which MinGW's libgcc/libquadmath do not define, so a cgo link
-        # against `libnexaloid.a` fails in the consumer's toolchain. The DLL carries that runtime
-        # itself, and the import library is what mingw's `-lnexaloid` resolves.
-        import_lib = prefix / "lib" / "nexaloid.lib"
-        dll = prefix / "bin" / "nexaloid.dll"
-        if import_lib.is_file() and dll.is_file():
-            shutil.copy2(import_lib, directory / "libnexaloid.dll.a")
-            shutil.copy2(dll, directory / "nexaloid.dll")
-            staged.extend(["libnexaloid.dll.a", "nexaloid.dll"])
+        # Static, like the other platforms: Zig's compiler-rt needs `roundf128`, which the module's
+        # roundf128_shim.c supplies from libquadmath, so the consumer links no DLL and sets no PATH.
+        artifact = prefix / "lib" / "libnexaloid.a"
+        if artifact.is_file():
+            shutil.copy2(artifact, directory / "libnexaloid.a")
+            staged.append("libnexaloid.a")
         return staged
 
     artifact = prefix / "lib" / "libnexaloid.a"

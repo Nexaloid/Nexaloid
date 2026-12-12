@@ -1,4 +1,4 @@
-﻿.zig-cache/
+.zig-cache/
 .codegraph/
 zig-out/
 bindings/node/build/
@@ -41,8 +41,8 @@ bindings/rust/nexaloid-data/data/
 bindings/rust/nexaloid-data/target/
 build/nexaloid-data-crate/
 
-# Staged copies of the 14 MB dictionary; tools/stage_go_module.py writes them.
-bindings/go/nexaloid/data/
+# The Go module ships its dictionary and native libraries: a module consumer has no other data
+# source and `go get` must be enough. tools/stage_go_module.py keeps them current.
 # Windows import library produced by tools/build_node_addon.py.
 bindings/node/nexaloid_node.lib
 

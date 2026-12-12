@@ -5,3 +5,8 @@ data/testdata/** -text
 *.nxhmm -text
 *.nxbmes -text
 *.nxbigram -text
+
+# The Go module ships its data and native archives byte-exactly; a line-ending conversion changes
+# the dictionary a consumer tokenizes with.
+bindings/go/nexaloid/data/** -text
+bindings/go/nexaloid/lib/** -text
