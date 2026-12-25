@@ -1,19 +1,10 @@
 #!/usr/bin/env python3
-"""Every declared field must have a producer or a consumer.
+"""Check that C11 uses its profile settings and the public ABI fields.
 
-`pos_namespace` sat in `Profile`, in the JSON schema, and in all nineteen builtin profiles for
-dozens of rounds while **nothing read it**. It promised a POS-tag namespace the engine does not
-have: ids are one shared space (PKU plus UPOS), and `nx_pos_tag_name` resolves them globally.
-
-A field with no reader is worse than a missing one: it documents a capability, an author writes
-it, and nothing happens. The same question applies to every shared C struct, so both are checked:
-
-  * a `Profile` field must be referenced outside `profile.zig`;
-  * a field of a public struct must be referenced somewhere in the core.
-
-The struct check matches by field name across all structs, so it cannot tell *which* struct a
-reference belongs to — it answers "does anything touch this name at all", which is enough to
-catch a field nobody wired, and it never fails a field that is genuinely used.
+NxProfile settings need consumers outside the parser and built-in table.
+For public fields a producer or a consumer in the host or a bundled provider
+is sufficient. Member names are matched across structs, so this check detects
+unwired names but cannot establish which struct each expression refers to.
 
     python tools/check_profile_surface.py
 """
@@ -25,122 +16,79 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-CORE = ROOT / "core" / "src"
-PROFILE = CORE / "lang" / "profile.zig"
-
+CORE = ROOT / "core" / "c11"
 HEADERS = (
     ROOT / "core" / "include" / "nexaloid.h",
     ROOT / "core" / "include" / "nexaloid_plugin.h",
 )
 
-# Fields whose purpose is to occupy space, not to be read. The name has to say so.
-RESERVED_NAMES = {"reserved"}
 
-STRUCT_FIELD_RE = __import__("re").compile(
-    r"^\s*(?:const\s+char\s*\*|char\s*\*|u?int(?:8|16|32|64)_t|size_t|float|double)"
-    r"\s*(\w+)(\[[^\]]*\])?\s*;",
-    __import__("re").MULTILINE,
-)
+def source(path: Path) -> str:
+    """Omit comments and literals so an example cannot count as a field reference."""
+    text = path.read_text(encoding="utf-8")
+    pattern = r"/\*.*?\*/|//[^\n]*" + r'|"(?:\\.|[^"\\])*"' + r"|'(?:\\.|[^'\\])*'"
+    return re.sub(pattern, " ", text, flags=re.DOTALL)
 
-# Where a field's behaviour would have to appear. `profile.zig` itself is excluded: the point is
-# to find readers, and the definition is not a reader.
-CONSUMERS = (
-    CORE / "tokenizer.zig",
-    CORE / "segment" / "segmenter.zig",
-    CORE / "nexaloid_ffi.zig",
-    CORE / "lang" / "pack.zig",
-    CORE / "lattice" / "lattice.zig",
-    CORE / "decoder" / "viterbi.zig",
-)
+
+def structs(path: Path) -> dict[str, list[str]]:
+    """Read the simple typedefs in the C headers, including grouped and array fields."""
+    result = {}
+    for body, name in re.findall(r"typedef\s+struct\s*\{([^{}]+)\}\s*(Nx\w+)\s*;", source(path)):
+        fields = []
+        for declaration in body.split(";"):
+            if not declaration.strip():
+                continue
+            for item in declaration.split(","):
+                field = re.search(r"\b(\w+)\s*(?:\[[^\]]*\])?\s*$", item)
+                if not field:
+                    raise ValueError(f"{path}: cannot parse {name} field {item!r}")
+                fields.append(field[1])
+        result[name] = fields
+    if not result:
+        raise ValueError(f"{path}: no struct declarations found")
+    return result
 
 
 def profile_fields() -> list[str]:
-    text = PROFILE.read_text(encoding="utf-8")
-    start = text.index("pub const Profile = struct {")
-    end = text.index("pub const Owned")
-    block = text[start:end]
-    return re.findall(r"^    ([a-z_]+): ", block, re.MULTILINE)
-
-
-def struct_problems() -> list[str]:
-    """Fields of the public structs that the core neither reads nor writes."""
-    source_blob = ""
-    for path in CONSUMERS:
-        if path.is_file():
-            source_blob += path.read_text(encoding="utf-8")
-    source_blob += (CORE / "plugin" / "bundle.zig").read_text(encoding="utf-8")
-
-    problems = []
-    for header in HEADERS:
-        if not header.is_file():
-            continue
-        text = header.read_text(encoding="utf-8")
-        text = re.sub(r"/\*.*?\*/", " ", text, flags=re.DOTALL)
-        for match in re.finditer(r"typedef struct \{(.*?)\} (Nx\w+);", text, re.DOTALL):
-            body, name = match.group(1), match.group(2)
-            for field_match in STRUCT_FIELD_RE.finditer(body):
-                field = field_match.group(1)
-                if field in RESERVED_NAMES:
-                    continue
-                if re.search(r"\.%s\b" % re.escape(field), source_blob):
-                    continue
-                problems.append(f"{name}.{field} is declared but the core never touches it")
-    return problems
-
-
-def c11_profile_problems() -> list[str]:
-    directory = ROOT / "core" / "c11"
-    header = (directory / "runtime.h").read_text(encoding="utf-8")
-    match = re.search(r"typedef struct\s*\{([^{}]+)\}\s*NxProfile;", header)
-    if not match:
-        return ["NxProfile definition missing from runtime.h"]
-    body = re.sub(r"/\*.*?\*/", "", match.group(1), flags=re.DOTALL)
-    fields = []
-    for group in body.split(";"):
-        if group.strip():
-            for field in group.split(","):
-                fields.append(field.strip().split("[")[0].split()[-1].lstrip("*"))
-    readers = "\n".join(
-        path.read_text(encoding="utf-8")
-        for path in directory.glob("*.c") if path.name not in {"test.c", "profile.c"}
-    )
-    return [
-        f"NxProfile.{field} has no consumer outside profile.c" for field in fields
-        if not re.search(r"(?:->|\.)" + re.escape(field) + r"\b", readers)
-    ]
+    return structs(CORE / "runtime.h").get("NxProfile", [])
 
 
 def main() -> int:
     fields = profile_fields()
     if not fields:
-        print(f"no Profile fields parsed from {PROFILE}")
+        print("no NxProfile fields parsed from runtime.h")
         return 1
-
-    blob = ""
-    for path in CONSUMERS:
-        if path.is_file():
-            blob += path.read_text(encoding="utf-8")
-
-    unread = []
-    for name in fields:
-        references = len(re.findall(r"\.%s\b" % re.escape(name), blob))
-        if references == 0:
-            unread.append(name)
-
     print(f"{len(fields)} profile field(s): {', '.join(fields)}")
-    for name in unread:
-        print(f"UNREAD {name} is declared but nothing outside profile.zig reads it")
-    if unread:
-        print(f"{len(unread)} field(s) promise a capability the engine does not have")
-        return 1
-    print("every profile field is read by the engine")
 
-    problems = struct_problems() + c11_profile_problems()
+    host = {p.name: source(p) for p in CORE.glob("*.c") if p.name not in {"test.c", "conformance.c"}}
+    readers = "\n".join(code for name, code in host.items() if name != "profile.c")
+    used = set(re.findall(r"(?:->|\.)\s*(\w+)", readers))
+    problems = [f"NxProfile.{field} has no consumer outside profile.c" for field in fields if field not in used]
+
+    providers = "\n".join(source(p) for p in (CORE / "providers").glob("*.c"))
+    used.update(re.findall(r"(?:->|\.)\s*(\w+)", host["profile.c"] + "\n" + providers))
+    for header in HEADERS:
+        for name, members in structs(header).items():
+            if name == "NxPluginChar":
+                # plugin.c borrows the scanner's NxC11Char array. The scanner uses
+                # positional initializers, so check the order and field count too.
+                layout = structs(CORE / "internal.h").get("NxC11Char")
+                if members != layout:
+                    problems.append(f"{name} fields {members} differ from NxC11Char {layout}")
+                rows = re.findall(r"\(NxC11Char\)\s*\{([^{}]+)\}", host["segment.c"])
+                if not rows or any(len(row.rstrip(", \t\n").split(",")) != len(members) for row in rows):
+                    problems.append(f"segment.c must initialize all {len(members)} {name} fields")
+                continue
+            for field in members:
+                if field != "reserved" and field not in used:
+                    problems.append(f"{name}.{field} is declared but the core never touches it")
+
     for problem in problems:
         print(f"UNREAD {problem}")
     if problems:
         print(f"{len(problems)} struct field(s) promise a capability the core does not have")
         return 1
+    print("every profile field is read by the engine")
     print("every public struct field is produced or consumed by the core")
     return 0
 

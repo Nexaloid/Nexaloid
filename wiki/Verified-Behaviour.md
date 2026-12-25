@@ -40,7 +40,7 @@ input, name their script, and report `und`.
 
 ## Cross-platform
 
-- Zig tests on the host, plus six POSIX suites through WSL (C++, Node, Go, Rust, contracts, golden).
+- C11 tests on the host, plus six POSIX suites through WSL (C++, Node, Go, Rust, contracts, golden).
 - The C regression runs under **qemu** on arm64, armv7 and riscv64 in CI — which is how the dictionary
   alignment defect was found: it passed on x86 and raised `SIGBUS` on ARMv7.
 - Every native SDK archive is inspected to confirm the binaries inside match the platform in its name.

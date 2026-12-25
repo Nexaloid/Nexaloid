@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Check that the public header and the compiled exports describe the same API.
 
-Compare the public C11 definitions, the reference implementation and the binding
+Compare the public C11 definitions, the frozen ABI contract and the binding
 mirrors. Pass --library PATH to inspect an installed library with nm or objdump.
 
     python tools/check_abi_surface.py
@@ -10,6 +10,7 @@ mirrors. Pass --library PATH to inspect an installed library with nm or objdump.
 from __future__ import annotations
 
 import argparse
+import json
 import re
 import subprocess
 import sys
@@ -18,7 +19,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 HEADER = ROOT / "core" / "include" / "nexaloid.h"
 HEADER_SOURCE = HEADER.read_text(encoding="utf-8")
-SOURCE = ROOT / "core" / "src" / "nexaloid_ffi.zig"
+CONTRACT = ROOT / "tools" / "abi_contract.json"
+ABI = json.loads(CONTRACT.read_text(encoding="utf-8"))
 
 PYTHON_BINDING = ROOT / "bindings" / "python" / "src" / "nexaloid" / "tokenizer.py"
 RUST_BINDING = ROOT / "bindings" / "rust" / "nexaloid-sys" / "src" / "lib.rs"
@@ -32,9 +34,6 @@ BINDING_MIRRORS = {
 
 PLUGIN_HEADER = ROOT / "core" / "include" / "nexaloid_plugin.h"
 PLUGIN_HEADER_SOURCE = PLUGIN_HEADER.read_text(encoding="utf-8")
-PLUGIN_SOURCE = ROOT / "core" / "src" / "plugin" / "loader.zig"
-
-EXPORT_RE = re.compile(r"^\s*export fn (nx_[a-z0-9_]+)\s*\(", re.MULTILINE)
 HEADER_RE = re.compile(r"\b(nx_[a-z0-9_]+)\s*\(", re.MULTILINE)
 
 # Every struct both sides must agree on. A name missing from either side is a failure,
@@ -49,17 +48,13 @@ PLUGIN_STRUCTS = (
     "NxPluginTaggedToken",
 )
 
-# Every `typedef struct { ... } Name;` / `const Name = extern struct { ... };` pair is
-# collected in one pass; a per-name regex would let `(.*?)` run across earlier structs.
 HEADER_STRUCT_RE = re.compile(r"typedef struct \{(.*?)\} (\w+);", re.DOTALL)
-ZIG_STRUCT_RE = re.compile(r"const (\w+) = extern struct \{(.*?)\n\};", re.DOTALL)
-ZIG_FIELD_RE = re.compile(r"^\s*([a-z_]+):\s*([^,\n]+),", re.MULTILINE)
 HEADER_FIELD_RE = re.compile(
     r"^\s*(.+?)\s+([A-Za-z_]\w*)\s*(\[[^\]]*\])?\s*;",
     re.MULTILINE,
 )
 
-# C spelling on the left, Zig spelling on the right; both sides normalise to the right.
+# Normalize C and binding types to the ABI contract spelling.
 TYPE_ALIASES = {
     "uint8_t": "u8",
     "uint16_t": "u16",
@@ -80,7 +75,7 @@ def normalise_type(text: str) -> str:
     cleaned = " ".join(text.replace("const", " ").split())
     if "*" in cleaned:
         # Every pointer spelling occupies one pointer slot, whether it is `const char *`
-        # or Zig's `?[*:0]const u8`.
+        # or a raw pointer in a binding.
         return "ptr"
     if cleaned in TYPE_ALIASES:
         return TYPE_ALIASES[cleaned]
@@ -112,17 +107,6 @@ def header_structs(source: str | None = None) -> dict[str, list[tuple[str, str]]
             else:
                 fields.append((field, normalise_type(type_text)))
         structs[name] = fields
-    return structs
-
-
-def zig_structs(source: str | None = None) -> dict[str, list[tuple[str, str]]]:
-    structs: dict[str, list[tuple[str, str]]] = {}
-    text_source = SOURCE.read_text(encoding="utf-8") if source is None else source
-    for name, body in ZIG_STRUCT_RE.findall(text_source):
-        cleaned = re.sub(r"//.*", "", body)
-        structs[name] = [
-            (field, normalise_type(type_text)) for field, type_text in ZIG_FIELD_RE.findall(cleaned)
-        ]
     return structs
 
 
@@ -207,6 +191,7 @@ def c11_definitions() -> set[str]:
     pattern = re.compile(r"^[\w *]+\b(nx_\w+)\s*\([^;{}]*\)\s*\{", re.MULTILINE)
     return {
         symbol for path in (ROOT / "core/c11").glob("*.c")
+        if path.name not in {"test.c", "conformance.c"}
         for symbol in pattern.findall(path.read_text(encoding="utf-8"))
     }
 
@@ -223,7 +208,7 @@ def library_exports(path: Path) -> set[str]:
 
 
 def exported() -> set[str]:
-    return set(EXPORT_RE.findall(SOURCE.read_text(encoding="utf-8")))
+    return set(ABI["exports"])
 
 
 def declared() -> set[str]:
@@ -236,61 +221,47 @@ def declared() -> set[str]:
 
 def layout_problems(
     header_source: str | None = None,
-    zig_source: str | None = None,
     plugin_header_source: str | None = None,
-    plugin_zig_source: str | None = None,
 ) -> list[str]:
     problems = []
-    header_all = header_structs(header_source)
-    zig_all = zig_structs(zig_source)
-
-    plugin_header_all = header_structs(
-        PLUGIN_HEADER_SOURCE if plugin_header_source is None else plugin_header_source
-    )
-    plugin_zig_all = zig_structs(
-        PLUGIN_SOURCE.read_text(encoding="utf-8") if plugin_zig_source is None else plugin_zig_source
-    )
-    for name, header, zig in [
-        *((name, header_all.get(name), zig_all.get(name)) for name in SHARED_STRUCTS),
-        *((name, plugin_header_all.get(name), plugin_zig_all.get(name)) for name in PLUGIN_STRUCTS),
-    ]:
-        if header is None:
-            problems.append(f"{name} is not declared in nexaloid.h")
-            continue
-        if zig is None:
-            problems.append(f"{name} is not defined in nexaloid_ffi.zig")
-            continue
-        if header != zig:
-            problems.append(f"{name}: header={header} zig={zig}")
+    for names, text in (
+        (SHARED_STRUCTS, HEADER_SOURCE if header_source is None else header_source),
+        (PLUGIN_STRUCTS, PLUGIN_HEADER_SOURCE if plugin_header_source is None else plugin_header_source),
+    ):
+        structs = header_structs(text)
+        for name in names:
+            # Field order is significant, even when the names and types all match.
+            expected = list(ABI["structs"][name].items())
+            if structs.get(name) != expected:
+                problems.append(f"{name}: header={structs.get(name)} contract={expected}")
     return problems
 
 
 def self_test() -> int:
     """Prove the comparison catches drift instead of trusting that it would."""
     if layout_problems():
-        print("self-test: the real header and structs already disagree")
+        print("self-test: the real headers disagree with the ABI contract")
         return 1
 
     header = HEADER_SOURCE
-    zig = SOURCE.read_text(encoding="utf-8")
 
     # A field added on one side only.
     dropped = header.replace("    uint32_t reserved[7];", "", 1)
     assert dropped != header, "self-test anchor missing from the header"
-    if not layout_problems(dropped, zig):
+    if not layout_problems(dropped):
         print("self-test: dropping a header field was not detected")
         return 1
 
     # A field whose type changed size.
-    retyped = zig.replace("    pos_id: u16,", "    pos_id: u32,", 1)
-    assert retyped != zig, "self-test anchor missing from the Zig struct"
-    if not layout_problems(header, retyped):
+    retyped = header.replace("uint16_t pos_id;", "uint32_t pos_id;", 1)
+    assert retyped != header, "self-test anchor missing from NxToken"
+    if not layout_problems(retyped):
         print("self-test: changing a field type was not detected")
         return 1
 
     # A struct renamed on one side.
     renamed = header.replace("} NxToken;", "} NxTokenRenamed;", 1)
-    if not layout_problems(renamed, zig):
+    if not layout_problems(renamed):
         print("self-test: a renamed struct was not detected")
         return 1
 
@@ -312,14 +283,9 @@ def self_test() -> int:
 
     # The plugin ABI is a second header: drift there must be caught too.
     plugin_header = PLUGIN_HEADER_SOURCE
-    plugin_zig = PLUGIN_SOURCE.read_text(encoding="utf-8")
-    plugin_drifted = plugin_zig.replace("    pos_id: u16,", "    pos_id: u32,", 1)
-    assert plugin_drifted != plugin_zig, "self-test anchor missing from NxPluginTaggedToken"
-    if not layout_problems(
-        header_source=header,
-        zig_source=zig,
-        plugin_zig_source=plugin_drifted,
-    ):
+    plugin_drifted = plugin_header.replace("uint16_t pos_id;", "uint32_t pos_id;", 1)
+    assert plugin_drifted != plugin_header, "self-test anchor missing from NxPluginTaggedToken"
+    if not layout_problems(plugin_header_source=plugin_drifted):
         print("self-test: plugin struct drift was not detected")
         return 1
 
@@ -334,7 +300,7 @@ def main() -> int:
     exports = exported()
     declarations = declared()
     if not exports:
-        print(f"no exports found in {SOURCE}")
+        print(f"no exports found in {CONTRACT}")
         return 1
 
     undocumented = sorted(exports - declarations)
@@ -353,9 +319,9 @@ def main() -> int:
     for problem in layout:
         print(f"LAYOUT       {problem}")
     for name in undocumented:
-        print(f"UNDOCUMENTED {name} (exported, missing from nexaloid.h)")
+        print(f"UNDOCUMENTED {name} (required by contract, missing from nexaloid.h)")
     for name in unimplemented:
-        print(f"MISSING      {name} (declared in nexaloid.h, not exported)")
+        print(f"MISSING      {name} (declared in nexaloid.h, missing from contract)")
 
     if undocumented or unimplemented or layout:
         print(f"{len(undocumented) + len(unimplemented) + len(layout)} ABI surface mismatch(es)")

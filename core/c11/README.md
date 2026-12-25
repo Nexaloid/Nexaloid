@@ -28,33 +28,28 @@ The CMake build uses the bundled [yyjson](vendor/yyjson/LICENSE) parser.
 The providers use [miniz](providers/vendor/miniz/LICENSE) for decompression.
 The file digest helper uses the public-domain routines credited in `sha256.c`.
 
-## Cross builds and reference tests
+## Cross builds and compatibility tests
 
-The existing packaging commands use Zig 0.17.1 as a C cross compiler.
-The production libraries contain C11 translation units. Use `-Dc11=false`
-to select the original implementation for native, provider or browser builds.
+The packaging commands use Zig 0.17.1 as a C cross compiler. Both build
+systems compile the same C11 sources. The Zig binding uses the public C ABI.
 
 ```powershell
 zig build install plugins -Doptimize=ReleaseFast -p ".work/native-c11-$PID"
-zig build install plugins -Dc11=false -Doptimize=ReleaseFast -p ".work/reference-$PID"
-zig build test test-plugins
-zig build test -Dc11=false
+zig build test
 ```
 
-The Zig tests exercise the reference and, by default, compare C11 components
-against it on deterministic random lattices, every valid Unicode scalar and
-random byte strings. The comparison covers full case folding and origin spans
-under 24 combinations of folding options. The suite uses Unicode 16.0.0
-normalization and boundary conformance files.
+CTest and `zig build test` exercise the components and the Unicode 16.0.0
+normalization, grapheme, word and sentence conformance files. CTest also
+runs the public C regression against shared and static libraries.
 
-From the repository root, run `python tools/check_c11_parity.py` for an
-end-to-end comparison. It builds both libraries in temporary directories,
-loads each in a separate Python process, and compares the callback payload
-and every token field for all four modes with and without a bigram matrix.
-It also compares sentence splits. Inputs use the repository dictionary,
-built-in profiles and selected user words with nontrivial folding.
-Agreement checks compatibility with existing behavior. Use the language
-quality tests to evaluate segmentation accuracy separately.
+From the repository root, run `python tools/check_c11_parity.py` to build
+a private CMake candidate or pass `--library PATH` for an existing library.
+The test checks 1,044 records against the pre-migration output. Each line of
+`data/golden/native_stream.sha256` covers one JSON record, including the
+input and every output field. The corpus exercises all four modes, unigram
+and bigram decoding, sentence splits and selected user words. Pass
+`--reference PATH` for a second library to locate the first differing token.
+Review any proposed fixture changes separately from implementation changes.
 
 The C11 runtime corrects character offsets when a long segment backs up to
 whitespace, preserves tokens after a filtered token, and rolls back language
@@ -63,18 +58,17 @@ pack registration after a load failure. A digest mismatch returns
 
 ## Regenerate Unicode data
 
-Both backends use Unicode 16.0.0. The generated C tables include an index
+The runtime uses Unicode 16.0.0. The generated C tables include an index
 of 128-codepoint pages. Pages with identical property IDs share storage.
 Building the components requires neither Python nor a Unicode download.
 
 To regenerate the tables, extract the [Unicode 16.0.0 database](https://www.unicode.org/Public/zipped/16.0.0/UCD.zip)
 into `.work/ucd-16.0.0` at the repository root. Run the following from the
-repository root and compare both outputs with the checked-in files.
+repository root and compare the output with the checked-in table.
 
 ```powershell
 $out = ".work/unicode-$PID"
-python tools/unicode_gen.py --ucd .work/ucd-16.0.0 --out "$out/tables.zig" --c-out "$out/unicode_data.inc"
-git diff --no-index --ignore-cr-at-eol core/src/unicode/tables.zig "$out/tables.zig"
+python tools/unicode_gen.py --ucd .work/ucd-16.0.0 --out "$out/unicode_data.inc"
 git diff --no-index --ignore-cr-at-eol core/c11/unicode_data.inc "$out/unicode_data.inc"
 ```
 

@@ -54,7 +54,7 @@ jobs:
         uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
         with:
           python-version: "3.11"
-      - name: Test reference implementation and C11 components
+      - name: Test C11 components and Unicode conformance
         run: zig build test
         working-directory: core
       - name: Build native library
@@ -75,7 +75,8 @@ jobs:
           python tools/check_abi_surface.py --library core/zig-out/lib/libnexaloid.so
           python tools/check_domain_bundle.py --provider "$build/c11/providers/nexaloid_plugin_entity_bmes.so"
           python tools/check_abi_buffer_lengths.py
-          python tools/check_c11_parity.py
+          python tools/check_profile_surface.py
+          python tools/check_c11_parity.py --library "$NEXALOID_LIB" --reference core/zig-out/lib/libnexaloid.so
       - name: Run regression checks
         run: python tools/regression_checks.py
       - name: Run plugin integration checks

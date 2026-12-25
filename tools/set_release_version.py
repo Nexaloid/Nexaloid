@@ -100,12 +100,6 @@ def set_core(version: str, runtime_version: str) -> None:
         r'#define NX_RUNTIME_VERSION "[^"]+"',
         f'#define NX_RUNTIME_VERSION "{runtime_version}"',
     )
-    replace(
-        "core/src/nexaloid_ffi.zig",
-        r'const runtime_version = "[^"]+";',
-        f'const runtime_version = "{runtime_version}";',
-    )
-
     # The three bindings that declare a range in code; Go and C++ ask the library instead.
     supported = compatibility_range(runtime_version)
     replace(

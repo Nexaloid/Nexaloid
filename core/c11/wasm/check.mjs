@@ -51,8 +51,9 @@ assert.equal(actual.init("en-US"), 0);
 assert.deepEqual(actual.tokenize("武汉市").map(row => row[1]), [3, 6, 9]);
 assert.deepEqual(actual.tokenize("e.g.").map(row => row[1]), [4]);
 
-if (reference) {
-  const expected = load(reference);
+{
+  const expected = reference ? load(reference) : null;
+  const { patterns, rows } = JSON.parse(readFileSync(new URL("golden.json", import.meta.url), "utf8"));
   const tags = [
     "zh-Hans", "zh-Hant", "ja", "ko", "th", "km", "lo", "my", "en", "de", "fr",
     "es", "vi", "tr", "ru", "el", "ar", "he", "hi",
@@ -63,12 +64,15 @@ if (reference) {
     "عَرَبِيّ עברית မြန်မာ ភាសាខ្មែរ ລາວ", "A".repeat(520) + "。武汉市",
   ];
   for (const tag of tags) {
-    for (const api of [actual, expected]) {
+    for (const api of expected ? [actual, expected] : [actual]) {
       assert.equal(api.init(tag), 0, tag);
       for (const [word, score] of words) assert.equal(api.add(word, score), 0, word);
     }
-    for (const text of samples) {
-      assert.deepEqual(actual.tokenize(text), expected.tokenize(text), `${tag} ${text}`);
+    assert.equal(rows[tag].length, samples.length, tag);
+    for (const [i, text] of samples.entries()) {
+      const tokens = actual.tokenize(text);
+      assert.deepEqual(tokens, patterns[rows[tag][i]], `${tag} ${text}`);
+      if (expected) assert.deepEqual(tokens, expected.tokenize(text), `${tag} ${text}`);
     }
   }
   console.log(`Wasm parity passed for ${tags.length * samples.length} cases`);

@@ -1,12 +1,14 @@
-"""Build both native backends in isolation and compare the public token stream.
+"""Check every token field and sentence split against the pre-migration stream.
 
-Run with python tools/check_c11_parity.py. Each library is loaded in a separate
-process so an OS loader or a cached Python import cannot reuse the other build.
+Without --library, build a C11 candidate with CMake in a private directory.
+Pass --reference to additionally compare any two ABI-compatible shared libraries.
 """
 
 from __future__ import annotations
 
+import argparse
 import ctypes
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -91,56 +93,78 @@ def snapshot(library: Path) -> None:
             tokenizer.close()
 
 
-def build_and_run(prefix: Path, c11: bool) -> list[str]:
-    if c11:
-        build = prefix / "build"
-        subprocess.run([
-            "cmake", "-S", str(CORE), "-B", str(build), "-DCMAKE_BUILD_TYPE=Release",
-            "-DBUILD_TESTING=OFF", "-DNEXALOID_PROVIDERS=OFF",
-            f"-DCMAKE_INSTALL_PREFIX={prefix}",
-        ], check=True)
-        subprocess.run([
-            "cmake", "--build", str(build), "--config", "Release", "--target", "install",
-            "--parallel", "4",
-        ], check=True)
-    else:
-        subprocess.run([
-            "zig", "build", "-Doptimize=ReleaseFast", "-Dc11=false",
-            "-p", str(prefix), "--cache-dir", str(prefix / "cache"),
-        ], cwd=CORE, check=True)
+def build_candidate(prefix: Path) -> Path:
+    build = prefix / "build"
+    subprocess.run([
+        "cmake", "-S", str(CORE), "-B", str(build), "-DCMAKE_BUILD_TYPE=Release",
+        "-DBUILD_TESTING=OFF", "-DNEXALOID_PROVIDERS=OFF",
+        f"-DCMAKE_INSTALL_PREFIX={prefix}",
+    ], check=True)
+    subprocess.run([
+        "cmake", "--build", str(build), "--config", "Release", "--target", "install",
+        "--parallel", "4",
+    ], check=True)
     library = {
         "win32": "bin/nexaloid.dll",
         "darwin": "lib/libnexaloid.dylib",
     }.get(sys.platform, "lib/libnexaloid.so")
+    return prefix / library
+
+
+def run_snapshot(library: Path) -> list[str]:
     return subprocess.check_output(
-        [sys.executable, "-B", str(Path(__file__).resolve()), "--snapshot", str(prefix / library)],
+        [sys.executable, "-B", str(Path(__file__).resolve()), "--snapshot", str(library.resolve(strict=True))],
         text=True, encoding="utf-8", cwd=ROOT,
     ).splitlines()
 
 
-def main() -> int:
-    work = ROOT / ".work"
-    work.mkdir(exist_ok=True)
-    with tempfile.TemporaryDirectory(prefix=f"c11-{os.getpid()}-", dir=work) as tmp:
-        reference = build_and_run(Path(tmp) / "zig", False)
-        candidate = build_and_run(Path(tmp) / "c11", True)
+def compare(reference: list[str], candidate: list[str]) -> None:
     if not reference or len(reference) != len(candidate):
-        raise RuntimeError(f"tokenization counts: Zig={len(reference)}, C11={len(candidate)}")
+        raise RuntimeError(f"tokenization counts: reference={len(reference)}, C11={len(candidate)}")
     for index, (left, right) in enumerate(zip(reference, candidate)):
         if left == right:
             continue
         key, expected = json.loads(left)
         actual_key, actual = json.loads(right)
         if key != actual_key:
-            raise RuntimeError(f"case {index}: Zig={key!r}, C11={actual_key!r}")
+            raise RuntimeError(f"case {index}: reference={key!r}, C11={actual_key!r}")
         for i in range(max(len(expected), len(actual))):
             if expected[i:i + 1] != actual[i:i + 1]:
                 raise RuntimeError(
-                    f"{key!r} item {i}: Zig={expected[i:i + 1]}, C11={actual[i:i + 1]}"
+                    f"{key!r} item {i}: reference={expected[i:i + 1]}, C11={actual[i:i + 1]}"
                 )
         raise RuntimeError(f"case {index} differs in serialized token data: {key!r}")
-    sentences = sum(json.loads(line)[0][1] == "sentences" for line in reference)
-    print(f"{len(reference) - sentences} tokenizations and {sentences} sentence splits matched")
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--library", type=Path)
+    parser.add_argument("--reference", type=Path)
+    args = parser.parse_args()
+    if args.library:
+        candidate = run_snapshot(args.library)
+    else:
+        work = ROOT / ".work"
+        work.mkdir(exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix=f"c11-{os.getpid()}-", dir=work) as tmp:
+            candidate = run_snapshot(build_candidate(Path(tmp)))
+    if args.reference:
+        compare(run_snapshot(args.reference), candidate)
+
+    # Each line includes the input, profile, mode and full callback payload.
+    # Only digests are stored because the full stream is about 38 MB.
+    golden = DATA / "golden/native_stream.sha256"
+    expected = golden.read_text(encoding="ascii").splitlines()
+    if not expected or len(expected) != len(candidate):
+        raise RuntimeError(f"{golden}: expected {len(expected)} records, got {len(candidate)}")
+    sentences = 0
+    for index, (digest, line) in enumerate(zip(expected, candidate), start=1):
+        key = json.loads(line)[0]
+        actual = hashlib.sha256(line.encode("ascii")).hexdigest()
+        if actual != digest:
+            raise RuntimeError(f"{golden}:{index} {str(key)[:140]}: expected {digest}, got {actual}")
+        sentences += key[1] == "sentences"
+    print(f"{len(candidate) - sentences} tokenizations and {sentences} sentence splits matched")
     return 0
 
 

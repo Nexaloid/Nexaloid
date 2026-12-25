@@ -1,11 +1,14 @@
 from __future__ import annotations
 
-import os
 import json
+import os
+import shlex
 import shutil
+import struct
 import subprocess
 import sys
 import tempfile
+import zlib
 from pathlib import Path
 
 
@@ -22,28 +25,22 @@ if str(PY_SRC) not in sys.path:
     sys.path.insert(0, str(PY_SRC))
 
 from nexaloid import Mode, Tokenizer, entity_plugin_config, hmm_plugin_config  # noqa: E402
+from nexaloid.tokenizer import NexaloidError  # noqa: E402
 
 
-
-def empty_lexicon() -> Path:
-    """A valid text dictionary with no words.
-
-    A provider or a pack can supply every token, so an empty base lexicon is the right context for
-    a plugin test. A *missing* path is refused by the runtime now, which is why this file exists
-    instead of an absent one.
-    """
-    if not _EMPTY_LEXICON.exists():
-        _EMPTY_LEXICON.parent.mkdir(parents=True, exist_ok=True)
-        _EMPTY_LEXICON.write_text("# deliberately no base words\n", encoding="utf-8")
-    return _EMPTY_LEXICON
+SUFFIX = {"win32": ".dll", "darwin": ".dylib"}.get(sys.platform, ".so")
 
 
-_EMPTY_LEXICON = Path(tempfile.gettempdir()) / "nexaloid-empty-lexicon" / "empty.tsv"
+def empty_lexicon(tmp_path: Path) -> Path:
+    path = tmp_path / "empty.tsv"
+    if not path.exists():
+        path.write_text("# deliberately no base words\n", encoding="utf-8")
+    return path
+
 
 def assert_plugins_switch(tmp_path: Path) -> None:
     """`enable_plugins=False` keeps plugins loaded but stops them from running."""
-    filter_path = tmp_path / "test_token_filter_plugin.dll"
-    build_lib_plugin(ROOT / "tools" / "test_token_filter_plugin.zig", filter_path)
+    filter_path = build_fixture(tmp_path, "test_token_filter_plugin")
 
     baseline = Tokenizer()
     enabled = Tokenizer(enable_plugins=True)
@@ -66,47 +63,36 @@ def assert_plugins_switch(tmp_path: Path) -> None:
         disabled.close()
 
 
-def plugin_name() -> str:
-    if sys.platform == "win32":
-        return "nexaloid_plugin_demo_candidate.dll"
-    if sys.platform == "darwin":
-        return "nexaloid_plugin_demo_candidate.dylib"
-    return "nexaloid_plugin_demo_candidate.so"
-
-
 def hmm_plugin_name() -> str:
-    if sys.platform == "win32":
-        return "nexaloid_plugin_hmm_lattice.dll"
-    if sys.platform == "darwin":
-        return "nexaloid_plugin_hmm_lattice.dylib"
-    return "nexaloid_plugin_hmm_lattice.so"
+    return "nexaloid_plugin_hmm_lattice" + SUFFIX
 
 
 def entity_plugin_name() -> str:
-    if sys.platform == "win32":
-        return "nexaloid_plugin_entity_bmes.dll"
-    if sys.platform == "darwin":
-        return "nexaloid_plugin_entity_bmes.dylib"
-    return "nexaloid_plugin_entity_bmes.so"
+    return "nexaloid_plugin_entity_bmes" + SUFFIX
 
 
-def build_plugin(out_path: Path) -> None:
+def build_fixture(tmp_path: Path, stem: str) -> Path:
+    source = ROOT / "tools" / f"{stem}.c"
+    name = "nexaloid_plugin_demo_candidate" if stem == "demo_candidate_plugin" else stem
+    output = tmp_path / (name + SUFFIX)
+    if output.exists():
+        return output
+    cc = shlex.split(os.environ.get("CC", "")) or (["cc"] if shutil.which("cc") else ["zig", "cc"])
     subprocess.run(
-        [
-            "zig",
-            "cc",
-            "-shared",
-            "-I",
-            str(ROOT / "core" / "include"),
-            "-o",
-            str(out_path),
-            str(ROOT / "tools" / "demo_candidate_plugin.c"),
-        ],
+        [*cc, "-std=c11", "-Wall", "-Wextra", "-Werror", "-shared", "-fPIC",
+         "-I", str(ROOT / "core" / "include"), str(source), "-o", str(output)],
+        cwd=tmp_path,
         check=True,
     )
+    return output
 
 
 def build_provider(stem: str, out_path: Path) -> None:
+    installed = Path(os.environ["NEXALOID_LIB"]).resolve().parent / (stem + SUFFIX)
+    if installed.is_file():
+        shutil.copyfile(installed, out_path)
+        return
+
     from zig_build import build_plugins, plugin_file
 
     work = ROOT / ".work"
@@ -123,33 +109,9 @@ def build_hmm_plugin(out_path: Path) -> None:
     build_provider("nexaloid_plugin_hmm_lattice", out_path)
 
 
-def test_hmm_plugin() -> None:
-    # Provider unit tests are a build step because they need the translated `c` module.
-    subprocess.run(["zig", "build", "test-plugins"], cwd=ROOT / "core", check=True)
-
-
-def build_lib_plugin(source: Path, out_path: Path) -> None:
-    subprocess.run(
-        [
-            "zig",
-            "build-lib",
-            "-O",
-            "ReleaseFast",
-            "-mcpu",
-            "baseline",
-            "-dynamic",
-            "-lc",
-            f"-femit-bin={out_path}",
-            str(source),
-        ],
-        check=True,
-    )
-
-
 def assert_char_view(tmp_path: Path) -> None:
     """ABI v4: the plugin sees a Unicode script and general category per cluster."""
-    plugin_path = tmp_path / "test_char_view_plugin.dll"
-    build_lib_plugin(ROOT / "tools" / "test_char_view_plugin.zig", plugin_path)
+    plugin_path = build_fixture(tmp_path, "test_char_view_plugin")
 
     tokenizer = Tokenizer()
     try:
@@ -164,8 +126,7 @@ def assert_char_view(tmp_path: Path) -> None:
 
 def assert_pos_tagger(tmp_path: Path) -> None:
     """A POS tagger plugin overrides the dictionary tags on the final stream."""
-    plugin_path = tmp_path / "test_pos_tagger_plugin.dll"
-    build_lib_plugin(ROOT / "tools" / "test_pos_tagger_plugin.zig", plugin_path)
+    plugin_path = build_fixture(tmp_path, "test_pos_tagger_plugin")
 
     tokenizer = Tokenizer()
     try:
@@ -184,12 +145,9 @@ def assert_pos_tagger(tmp_path: Path) -> None:
 
 
 def assert_token_hooks(tmp_path: Path) -> None:
-    edge_path = tmp_path / "test_edge_scorer_plugin.dll"
-    filter_path = tmp_path / "test_token_filter_plugin.dll"
-    expander_path = tmp_path / "test_token_expander_plugin.dll"
-    build_lib_plugin(ROOT / "tools" / "test_edge_scorer_plugin.zig", edge_path)
-    build_lib_plugin(ROOT / "tools" / "test_token_filter_plugin.zig", filter_path)
-    build_lib_plugin(ROOT / "tools" / "test_token_expander_plugin.zig", expander_path)
+    edge_path = build_fixture(tmp_path, "test_edge_scorer_plugin")
+    filter_path = build_fixture(tmp_path, "test_token_filter_plugin")
+    expander_path = build_fixture(tmp_path, "test_token_expander_plugin")
 
     tsv = tmp_path / "edges.tsv"
     # Edge scoring only re-chooses among candidates the segmenter allows. Han text
@@ -207,6 +165,7 @@ def assert_token_hooks(tmp_path: Path) -> None:
     words.write_text("AB\t10\n", encoding="utf-8")
     tokenizer = Tokenizer(dict_path=words)
     try:
+        tokenizer.load_plugin(edge_path)
         # A locked word is final: the same scorer cannot split it.
         assert [token.text for token in tokenizer.tokenize("AB")] == ["AB"]
     finally:
@@ -237,9 +196,102 @@ def assert_plugin_tokenizer(tokenizer: Tokenizer) -> None:
     assert [(token.text, token.source) for token in tokens] == [("火星基地", "plugin")]
 
 
+def assert_refused(tokenizer: Tokenizer, plugin_path: Path, config: str, case: str) -> None:
+    try:
+        tokenizer.load_plugin(plugin_path, config)
+    except NexaloidError as exc:
+        assert "nx_plugin_init" in str(exc), (case, str(exc))
+        assert not tokenizer.plugins(), (case, tokenizer.plugins())
+    else:
+        raise AssertionError(f"{plugin_path.name} accepted {case}")
+
+
+def assert_provider_errors(plugin_path: Path, artifact: Path, tmp_path: Path) -> None:
+    """A rejected init must leave the engine able to load a valid provider."""
+    hmm = artifact.suffix == ".nxhmm"
+    invalid = (
+        [{"max_unknown_len": 0}, {"max_unknown_len": 65}, {"max_unknown_len": "bad"}]
+        if hmm else
+        [{"min_chars": 0}, {"min_chars": 4, "max_chars": 3}, {"max_chars": 65},
+         {"flags": 65536}, {"min_margin": "bad"}]
+    )
+    image = artifact.read_bytes()
+    broken = tmp_path / ("broken" + artifact.suffix)
+    cases = {
+        "empty model": b"",
+        "wrong magic": b"!" + image[1:],
+        "unsupported version": image[:8] + struct.pack("<I", 99) + image[12:],
+        "impossible record count": image[:12] + b"\xff" * 4 + image[16:],
+        "truncated model": image[:-1],
+    }
+    if hmm:
+        # The emission table starts after 44 header bytes and 24 double weights.
+        offset = 44 + 24 * 8
+        cases["duplicate emission"] = image[:offset] + image[offset+36:offset+40] + image[offset+4:]
+        cases["wrong lexicon count"] = image[:16] + bytes(4) + image[20:]
+        cases["bad checksum"] = image[:-1] + bytes([image[-1] ^ 1])
+    else:
+        cases["invalid feature weight"] = image[:72] + struct.pack("<f", float("nan")) + image[76:]
+        cases["invalid gate output"] = image[:-1] + b"\x02"
+
+    tokenizer = Tokenizer(dict_path=empty_lexicon(tmp_path))
+    try:
+        for config in ("{", "{}", '{"artifact":42}'):
+            assert_refused(tokenizer, plugin_path, config, config)
+        for options in invalid:
+            config = json.dumps({"artifact": str(artifact), **options})
+            assert_refused(tokenizer, plugin_path, config, str(options))
+        for case, content in cases.items():
+            broken.write_bytes(content)
+            assert_refused(tokenizer, plugin_path, str(broken), case)
+        tokenizer.load_plugin(plugin_path, json.dumps({"artifact": str(artifact), "thread_safe": True}))
+        info, = tokenizer.plugins()
+        assert info["abi_version"] == 4 and info["kind"] == 1 and info["thread_safe"], info
+        if hmm:
+            assert info["default_config"] == {"hmm_score": -14, "lexicon_score": -5}, info
+        else:
+            assert info["default_config"] == {
+                "score_per_char": 3, "edge_penalty": 10, "min_margin": 35,
+                "min_chars": 2, "max_chars": 64, "flags": 4,
+            }, info
+    finally:
+        tokenizer.close()
+
+
+def assert_hmm_model(plugin_path: Path, tmp_path: Path) -> None:
+    """Exercise prefix words, stored deflate, unknown emissions, run boundaries and length caps."""
+    words = ("北京", "南京", "北京大学", "北京")
+    raw = b"".join(struct.pack("<H", len(w.encode())) + w.encode() for w in words)
+    compressed = zlib.compress(raw, level=0)
+    header = struct.pack("<8s7I2f", b"NXHMM001", 1, 2, len(words), len(raw), len(compressed), 10, 2, 8, -4)
+    # B, M, E, S. Only B -> M* -> E is allowed, forcing one candidate for each Han run.
+    neg = float("-inf")
+    weights = struct.pack(
+        "<24d", 0, neg, neg, neg,
+        neg, 0, 0, neg, neg, 0, 0, neg, *([neg] * 8), *([-10] * 4),
+    )
+    emissions = b"".join(struct.pack("<I4d", ord(c), 0, 0, 0, 0) for c in "京北")
+    artifact = tmp_path / "模型.nxhmm"
+    artifact.write_bytes(header + weights + emissions + compressed)
+    tokenizer = Tokenizer(dict_path=empty_lexicon(tmp_path))
+    try:
+        tokenizer.load_plugin(plugin_path, json.dumps({
+            "artifact": str(artifact), "hmm_score": -9.5, "lexicon_score": -3.25,
+        }))
+        def hits(text: str) -> list[tuple[str, int, float]]:
+            return [(t.text, t.flags, t.score) for t in tokenizer.tokenize(text, Mode.FULL) if t.source == "plugin"]
+
+        assert hits("北京大学") == [("北京", 1, -3.25), ("北京大学", 1, -3.25)], hits("北京大学")
+        assert hits("北京大") == [("北京", 1, -3.25)]
+        assert hits("研究-北部") == [("研究", 2, -9.5), ("北部", 2, -9.5)]
+        assert not hits("研究院")
+    finally:
+        tokenizer.close()
+
+
 def assert_hmm_plugin_tokenizer(plugin_path: Path) -> None:
     artifact_path = ROOT / "data" / "hmm" / "bmes_hmm_wordhub_lattice.nxhmm"
-    tokenizer = Tokenizer(dict_path=empty_lexicon())
+    tokenizer = Tokenizer(dict_path=empty_lexicon(plugin_path.parent))
     try:
         tokenizer.load_plugin(plugin_path, str(artifact_path))
         assert [token.text for token in tokenizer.tokenize("小明硕士毕业")] == ["小明", "硕士", "毕业"]
@@ -293,7 +345,7 @@ def assert_hmm_plugin_tokenizer(plugin_path: Path) -> None:
 
 
 def assert_entity_plugin_tokenizer(plugin_path: Path, artifact_path: Path) -> None:
-    tokenizer = Tokenizer(dict_path=empty_lexicon())
+    tokenizer = Tokenizer(dict_path=empty_lexicon(plugin_path.parent))
     try:
         # thread_safe: the entity provider keeps no mutable state after init, so declaring
         # it keeps batch tokenization parallel. Measured 1.26x on an 8-thread batch.
@@ -336,7 +388,7 @@ def assert_entity_plugin_tokenizer(plugin_path: Path, artifact_path: Path) -> No
     finally:
         tokenizer.close()
 
-    tokenizer = Tokenizer(dict_path=empty_lexicon())
+    tokenizer = Tokenizer(dict_path=empty_lexicon(plugin_path.parent))
     try:
         tokenizer.load_plugin(
             plugin_path,
@@ -355,7 +407,7 @@ def assert_user_dictionary_beats_entity_superspans(
     user_dict = tmp_path / "entity-user-dict.tsv"
     words = ("国民经济", "控股股东", "股份有限公司", "开发银行", "财政部")
     user_dict.write_text("".join(f"{word}\t-5\tn\n" for word in words), encoding="utf-8")
-    tokenizer = Tokenizer(dict_path=empty_lexicon())
+    tokenizer = Tokenizer(dict_path=empty_lexicon(plugin_path.parent))
     try:
         tokenizer.load_userdict(user_dict)
         tokenizer.load_plugin(plugin_path, json.dumps({"artifact": str(artifact_path)}))
@@ -380,7 +432,7 @@ def assert_entity_hmm_coexist(
     entity_artifact_path: Path,
     hmm_plugin_path: Path,
 ) -> None:
-    tokenizer = Tokenizer(dict_path=empty_lexicon())
+    tokenizer = Tokenizer(dict_path=empty_lexicon(entity_plugin_path.parent))
     try:
         tokenizer.load_plugin(
             hmm_plugin_path,
@@ -399,25 +451,26 @@ def assert_entity_hmm_coexist(
 
 
 def main() -> int:
-    with tempfile.TemporaryDirectory() as tmp:
+    work = ROOT / ".work"
+    work.mkdir(exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=work, prefix=f"plugins-{os.getpid()}-") as tmp:
         tmp_path = Path(tmp)
-        plugin_path = tmp_path / plugin_name()
-        build_plugin(plugin_path)
+        plugin_path = build_fixture(tmp_path, "demo_candidate_plugin")
 
-        tokenizer = Tokenizer(dict_path=empty_lexicon())
+        tokenizer = Tokenizer(dict_path=empty_lexicon(tmp_path))
         try:
             tokenizer.load_plugin(plugin_path)
             assert_plugin_tokenizer(tokenizer)
         finally:
             tokenizer.close()
 
-        tokenizer = Tokenizer(dict_path=empty_lexicon(), plugin_dir=tmp_path)
+        tokenizer = Tokenizer(dict_path=empty_lexicon(tmp_path), plugin_dir=tmp_path)
         try:
             assert_plugin_tokenizer(tokenizer)
         finally:
             tokenizer.close()
 
-        tokenizer = Tokenizer(dict_path=empty_lexicon())
+        tokenizer = Tokenizer(dict_path=empty_lexicon(tmp_path))
         try:
             tokenizer.load_plugins(tmp_path)
             assert_plugin_tokenizer(tokenizer)
@@ -430,9 +483,10 @@ def main() -> int:
         assert_pos_tagger(tmp_path)
 
         hmm_plugin_path = tmp_path / hmm_plugin_name()
-        test_hmm_plugin()
         build_hmm_plugin(hmm_plugin_path)
         assert_hmm_plugin_tokenizer(hmm_plugin_path)
+        assert_provider_errors(hmm_plugin_path, ROOT / "data/hmm/bmes_hmm_wordhub_lattice.nxhmm", tmp_path)
+        assert_hmm_model(hmm_plugin_path, tmp_path)
 
         entity_plugin_path = tmp_path / entity_plugin_name()
         build_entity_plugin(entity_plugin_path)
@@ -444,6 +498,7 @@ def main() -> int:
         )
         if entity_artifact.exists():
             assert_entity_plugin_tokenizer(entity_plugin_path, entity_artifact)
+            assert_provider_errors(entity_plugin_path, entity_artifact, tmp_path)
             assert_user_dictionary_beats_entity_superspans(entity_plugin_path, entity_artifact, tmp_path)
             assert_entity_hmm_coexist(entity_plugin_path, entity_artifact, hmm_plugin_path)
         else:

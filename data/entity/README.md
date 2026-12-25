@@ -1,6 +1,6 @@
 # Entity BMES Model
 
-`tools/entity_bmes_plugin.zig` loads the bundled `.nxbmes` artifact produced by
+`core/c11/providers/entity.c` loads the bundled `.nxbmes` artifact produced by
 the separate `NexaloidBMES` training repository.
 
 This public model is trained only from THUOCL (MIT), JD comments

@@ -200,7 +200,7 @@ def copy_fixture_pack(root: Path) -> None:
 # Explicit list so in-tree build products and local experiments never enter an SDK.
 C11_SOURCES = {
     "": (
-        "CMakeLists.txt", "batch.c", "breaks.c", "bundle.c", "dict.c", "internal.h", "languages.h",
+        "CMakeLists.txt", "batch.c", "breaks.c", "bundle.c", "conformance.c", "dict.c", "internal.h", "languages.h",
         "lattice.c", "output.c", "pack.c", "plugin.c", "plugin_host.h", "profile.c", "rules.c",
         "runtime.c", "runtime.h", "segment.c", "sha256.c", "test.c", "tokenize.c", "unicode.c",
         "unicode_data.inc", "UNICODE-LICENSE.txt", "utf8.c", "version.h",

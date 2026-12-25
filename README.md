@@ -432,7 +432,7 @@ UTF-8 text
   -> Token Stream (filtering, offset preservation)
 ```
 
-All bindings use the C ABI of `libnexaloid`. The default native library, HMM and entity BMES providers, and [browser module](core/c11/wasm/README.md) use C11. The Zig implementation remains available for comparison.
+All bindings use the C ABI of `libnexaloid`. The native library, HMM and entity BMES providers, and [browser module](core/c11/wasm/README.md) use C11.
 
 ### Core source files
 
@@ -744,7 +744,7 @@ python tools/validate_overlay.py data/dict/generated/overlay.generated.tsv
 
 ## Development
 
-A C11 compiler and CMake build the native libraries and both providers. These commands use PowerShell on Windows with Ninja. See the [build guide](core/c11/README.md) for cross-compilation and comparison with Zig.
+A C11 compiler and CMake build the native libraries and both providers. These commands use PowerShell on Windows with Ninja. See the [build guide](core/c11/README.md) for cross-compilation and regression tests.
 
 ```powershell
 cd core

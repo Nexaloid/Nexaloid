@@ -1,0 +1,132 @@
+{
+  "exports": [
+    "nx_add_word",
+    "nx_category_name",
+    "nx_clear_rules",
+    "nx_core_satisfies",
+    "nx_engine_add_lexicon",
+    "nx_engine_free",
+    "nx_engine_lexicon_count",
+    "nx_engine_new",
+    "nx_engine_new_from_profile",
+    "nx_engine_new_with_profile",
+    "nx_engine_profile_count",
+    "nx_engine_profile_tag",
+    "nx_engine_profile_tag_at",
+    "nx_engine_profile_tag_for_script",
+    "nx_last_error",
+    "nx_load_domain_bundle",
+    "nx_load_language_pack",
+    "nx_load_lexicon_dict",
+    "nx_load_plugin",
+    "nx_load_profile",
+    "nx_load_rules_json",
+    "nx_plugin_count",
+    "nx_plugin_default_config_at",
+    "nx_plugin_metadata_at",
+    "nx_pos_tag_id",
+    "nx_pos_tag_name",
+    "nx_profile_count",
+    "nx_profile_tag_at",
+    "nx_reload_user_dict",
+    "nx_runtime_version",
+    "nx_script_name",
+    "nx_set_bigram_matrix",
+    "nx_set_bigram_matrix_for",
+    "nx_set_rule_config",
+    "nx_split_sentences",
+    "nx_status_message",
+    "nx_token_batch_free",
+    "nx_token_batch_spans",
+    "nx_token_batch_text_count",
+    "nx_token_batch_token_count",
+    "nx_token_batch_tokens",
+    "nx_token_text_blob",
+    "nx_token_text_blob_free",
+    "nx_token_text_blob_offsets",
+    "nx_token_text_blob_size",
+    "nx_token_text_blob_spans",
+    "nx_token_text_blob_text_count",
+    "nx_token_text_blob_token_count",
+    "nx_tokenize",
+    "nx_tokenize_batch",
+    "nx_tokenize_batch_alloc",
+    "nx_tokenize_batch_text_blob",
+    "nx_tokenize_packed_text_blob"
+  ],
+  "structs": {
+    "NxConfig": {
+      "dict_path": "ptr",
+      "user_dict_path": "ptr",
+      "enable_plugins": "u32",
+      "preserve_whitespace": "u32",
+      "reserved": "[7]u32",
+      "domain_dict_path": "ptr"
+    },
+    "NxToken": {
+      "start_byte": "u32",
+      "end_byte": "u32",
+      "start_char": "u32",
+      "end_char": "u32",
+      "word_id": "u32",
+      "pos_id": "u16",
+      "source": "u16",
+      "flags": "u16",
+      "script": "u16",
+      "score": "f32"
+    },
+    "NxPluginMetadata": {
+      "abi_version": "u32",
+      "name": "ptr",
+      "version": "ptr",
+      "kind": "u32",
+      "thread_safe": "u32"
+    },
+    "NxTokenSpan": {
+      "start": "u32",
+      "count": "u32"
+    },
+    "NxPluginInfo": {
+      "abi_version": "u32",
+      "name": "ptr",
+      "version": "ptr",
+      "kind": "u32"
+    },
+    "NxPluginChar": {
+      "codepoint": "u32",
+      "start_byte": "u32",
+      "end_byte": "u32",
+      "char_index": "u32",
+      "char_class": "u16",
+      "flags": "u16",
+      "script": "u16",
+      "category": "u16"
+    },
+    "NxPluginInput": {
+      "text": "ptr",
+      "text_len": "usize",
+      "char_len": "u32",
+      "chars": "ptr"
+    },
+    "NxPluginCandidate": {
+      "start_char": "u32",
+      "end_char": "u32",
+      "score": "f32",
+      "source": "u16",
+      "flags": "u16"
+    },
+    "NxPluginEdge": {
+      "start_char": "u32",
+      "end_char": "u32",
+      "score": "f32",
+      "source": "u16",
+      "flags": "u16"
+    },
+    "NxPluginTaggedToken": {
+      "start_char": "u32",
+      "end_char": "u32",
+      "pos_id": "u16",
+      "flags": "u16"
+    }
+  }
+}

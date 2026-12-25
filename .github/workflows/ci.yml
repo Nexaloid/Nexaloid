@@ -46,7 +46,7 @@ jobs:
           python-version: "3.11"
       - name: Enforce supply-chain policy
         run: python tools/supply_chain_lint.py
-      - name: Test reference implementation and C11 components
+      - name: Test C11 components and Unicode conformance
         run: zig build test
         working-directory: core
       - name: Build native library
@@ -60,8 +60,7 @@ jobs:
         run: |
           zig build wasm
           node tools/wasm_smoke.mjs
-          zig build wasm -Dc11=false -p ".work/reference-$$"
-          node c11/wasm/check.mjs zig-out/bin/nexaloid_wasm.wasm ".work/reference-$$/bin/nexaloid_wasm.wasm"
+          node c11/wasm/check.mjs zig-out/bin/nexaloid_wasm.wasm
         working-directory: core
       - name: Compile the derived dictionary
         # The compiled dictionary is 78 MB and derived, so it is not in source control; the
@@ -78,7 +77,8 @@ jobs:
           python tools/check_abi_surface.py --library core/zig-out/lib/libnexaloid.so
           python tools/check_domain_bundle.py --provider "$build/c11/providers/nexaloid_plugin_entity_bmes.so"
           python tools/check_abi_buffer_lengths.py
-          python tools/check_c11_parity.py
+          python tools/check_profile_surface.py
+          python tools/check_c11_parity.py --library "$NEXALOID_LIB" --reference core/zig-out/lib/libnexaloid.so
       - name: Run regression checks
         run: python tools/regression_checks.py
       - name: Run plugin integration checks

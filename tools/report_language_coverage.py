@@ -1,11 +1,9 @@
 #!/usr/bin/env python3
 """Generate the language coverage table from the repositories and the running core.
 
-"Multilingual support" is easy to claim and hard to see. Two of the columns are static
-facts read from `profile.zig`; the rest is **measured** — each profile tokenizes a sample
-sentence and the table reports where the tokens actually came from. Guessing from file
-paths is how the first version of this report claimed Traditional Chinese had no lexicon
-while the runtime was segmenting it with the shipped dictionary.
+The policy columns come from the built-in profiles in `core/c11/profile.c`.
+Each profile tokenizes a sample sentence. The resulting token sources show
+which dictionaries, rules and fallback policies actually contributed.
 
     python tools/report_language_coverage.py            # write NexaloidDocs/language_coverage.md
     python tools/report_language_coverage.py --check    # fail if the document is stale
@@ -25,6 +23,7 @@ sys.path.insert(0, str(ROOT / "bindings" / "python" / "src"))
 sys.path.insert(0, str(ROOT / "tools"))
 
 from check_multilingual import LANGUAGES  # noqa: E402
+from check_profile_surface import profile_fields  # noqa: E402
 
 DOC = ROOT.parent / "NexaloidDocs" / "language_coverage.md"
 
@@ -47,20 +46,32 @@ def compiled_profiles() -> list[str]:
 
 def profile_policy(tag: str) -> dict:
     """The static policy the compiled profile declares."""
-    source = (ROOT / "core" / "src" / "lang" / "profile.zig").read_text(encoding="utf-8")
-    match = re.search(r"\.tag = \"" + re.escape(tag) + r"\"(.*?)\n    \},", source, re.DOTALL)
-    body = match.group(1) if match else ""
-    segmentation = re.search(r"\.segmentation = \.(\w+)", body)
-    unknown = re.search(r"\.unknown = \.(\w+)", body)
-    fold = re.search(r"\.form = \.(\w+)", body)
-    run_boundary = re.search(r"\.run_boundary = \.(\w+)", body)
+    path = ROOT / "core" / "c11" / "profile.c"
+    source = path.read_text(encoding="utf-8")
+    table = re.search(r"\bNxProfile\s+builtin\[\]\s*=\s*\{(.*?)\};", source, re.DOTALL)
+    row = re.search(r'\{\s*"' + re.escape(tag) + r'"\s*,([^{}]+)\}', table[1]) if table else None
+    if not row:
+        raise ValueError(f"{path}: no built-in profile initializer for {tag!r}")
+
+    # Positional initializers follow NxProfile in runtime.h, including grouped fields.
+    fields = profile_fields()
+    values = [tag, *(value.strip() for value in row[1].rstrip(", \t\n").split(","))]
+    if len(fields) != len(values):
+        raise ValueError(f"{path}: {tag} initializes {len(values)} of {len(fields)} profile fields")
+    profile = dict(zip(fields, values))
+    fold = profile["fold"]
+    if fold == "FOLD_DEFAULT":
+        default = re.search(r"^#define\s+FOLD_DEFAULT\s+(.+)$", source, re.MULTILINE)
+        if not default:
+            raise ValueError(f"{path}: missing FOLD_DEFAULT definition")
+        fold = default[1]
+    form = re.search(r"\bNX_C11_(NFK?C)\b", fold)
     return {
-        "segmentation": segmentation.group(1) if segmentation else "?",
-        "unknown": unknown.group(1) if unknown else "?",
-        # Absent from the source means the default.
-        "run_boundary": run_boundary.group(1) if run_boundary else "class",
-        "ngrams": "on" if ".enabled = true" in body else "off",
-        "fold": fold.group(1) if fold else "?",
+        "segmentation": profile["segmentation"].removeprefix("NX_").lower(),
+        "unknown": profile["unknown"].removeprefix("NX_").lower(),
+        "run_boundary": {"true": "script", "false": "class"}[profile["run_by_script"]],
+        "ngrams": {"true": "on", "false": "off"}[profile["ngrams"]],
+        "fold": form[1].lower() if form else "none",
     }
 
 

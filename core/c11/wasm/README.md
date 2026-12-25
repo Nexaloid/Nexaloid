@@ -28,14 +28,11 @@ The build links libc statically in reactor mode. The check rejects modules
 with any host imports and tests all eight demo functions. Browsers can
 instantiate the binary with an empty import object.
 
-## Compare with the Zig reference
+## Regression tests
 
-Use Zig 0.17.1 and the same working directory and variables as above.
-
-```powershell
-zig build wasm -Dc11=false --cache-dir "$dir/zig-cache" --prefix "$dir/reference"
-node c11/wasm/check.mjs $wasm "$dir/reference/bin/nexaloid_wasm.wasm"
-```
+The check compares every module against the token spans and sources in
+`golden.json`. To compare an additional build, pass its path as the second
+argument to `node c11/wasm/check.mjs`.
 
 The comparison checks each token's start, end, and source across 19 language
 profiles. Cases include combining marks, emoji sequences, dictionary overlap,

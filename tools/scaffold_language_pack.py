@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -30,17 +31,13 @@ UNSPACED_HINT = "lattice"
 
 def known_scripts() -> list[str]:
     """Script names the compiled tables recognise, lower-cased as profiles spell them."""
-    tables = (ROOT / "core" / "src" / "unicode" / "tables.zig").read_text(encoding="utf-8")
-    match = tables.split("pub const script_names", 1)
-    if len(match) < 2:
-        return []
-    body = match[1].split("};", 1)[0]
-    names = []
-    for line in body.splitlines():
-        text = line.strip().strip(',').strip('"')
-        if text and not text.startswith(("//", "=", "[")):
-            names.append(text.lower().replace("-", "_"))
-    return names
+    path = ROOT / "core" / "c11" / "unicode_data.inc"
+    tables = path.read_text(encoding="utf-8")
+    match = re.search(r"\bscript_names\[\]\s*=\s*\{([^{}]+)\};", tables)
+    names = re.findall(r'"([A-Za-z_0-9-]+)"', match[1]) if match else []
+    if not names or names[0] != "Unknown" or len(names) != len(set(names)):
+        raise ValueError(f"{path}: missing or invalid script_names table")
+    return [name.lower().replace("-", "_") for name in names]
 
 
 def scaffold_profile(args) -> dict:
@@ -67,13 +64,12 @@ def scaffold_profile(args) -> dict:
 def validate(profile: dict) -> list[str]:
     problems = []
     available = known_scripts()
-    if available:
-        unknown_scripts = [script for script in profile["scripts"] if script not in available]
-        if unknown_scripts:
-            problems.append(
-                f"scripts {unknown_scripts} are not in the Unicode tables; "
-                f"try: python tools/scaffold_language_pack.py --list-scripts"
-            )
+    unknown_scripts = [script for script in profile["scripts"] if script not in available]
+    if unknown_scripts:
+        problems.append(
+            f"scripts {unknown_scripts} are not in the Unicode tables; "
+            f"try: python tools/scaffold_language_pack.py --list-scripts"
+        )
     if profile["segmentation"] not in ("boundary", "inner", "lattice"):
         problems.append("segmentation must be boundary, inner, or lattice")
     if profile["unknown"] not in ("single", "run", "model"):

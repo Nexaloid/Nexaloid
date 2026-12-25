@@ -1,15 +1,13 @@
 package nexaloid
 
 /*
-// Ship the C11 archive with the module. The legacy Zig archive needs the
-// optional Windows compatibility shim when built with nexaloid_zig_reference.
+// Link the C11 archive distributed with the module.
 #cgo CFLAGS: -I${SRCDIR}/include
 #cgo linux,amd64 LDFLAGS: -L${SRCDIR}/lib/linux-x64 -lnexaloid -lm -ldl -pthread
 #cgo linux,arm64 LDFLAGS: -L${SRCDIR}/lib/linux-arm64 -lnexaloid -lm -ldl -pthread
 #cgo darwin,amd64 LDFLAGS: -L${SRCDIR}/lib/darwin-x64 -lnexaloid
 #cgo darwin,arm64 LDFLAGS: -L${SRCDIR}/lib/darwin-arm64 -lnexaloid
 #cgo windows,amd64 LDFLAGS: -L${SRCDIR}/lib/windows-x64 -lnexaloid
-#cgo windows,amd64,nexaloid_zig_reference LDFLAGS: -lquadmath -lntdll
 #include <stdlib.h>
 #include "nexaloid.h"
 

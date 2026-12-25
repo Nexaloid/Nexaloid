@@ -396,7 +396,7 @@ UTF-8 text
   → Token Stream（过滤、偏移保持）
 ```
 
-各语言绑定通过 `libnexaloid` 的 C ABI 调用分词器。默认原生库、HMM 和实体 BMES 插件以及[浏览器模块](core/c11/wasm/README.md)均使用 C11。保留 Zig 实现用于对照。
+各语言绑定通过 `libnexaloid` 的 C ABI 调用分词器。原生库、HMM 和实体 BMES 插件以及[浏览器模块](core/c11/wasm/README.md)均使用 C11。
 
 ### 核心源文件
 
@@ -652,7 +652,7 @@ python tools/validate_overlay.py data/dict/generated/overlay.generated.tsv
 
 ## 开发
 
-使用 C11 编译器和 CMake 即可构建原生库和两个模型插件。下列命令适用于 Windows PowerShell 和 Ninja。交叉编译、Zig 对照与一致性检查见[构建指南](core/c11/README.md)。
+使用 C11 编译器和 CMake 即可构建原生库和两个模型插件。下列命令适用于 Windows PowerShell 和 Ninja。交叉编译与回归检查见[构建指南](core/c11/README.md)。
 
 ```powershell
 cd core
