@@ -70,10 +70,10 @@ jobs:
           cmake -S core -B "$build" -DCMAKE_BUILD_TYPE=Release
           cmake --build "$build" --parallel 4
           ctest --test-dir "$build" --output-on-failure
-          export NEXALOID_LIB="$PWD/$build/c11/libnexaloid.so"
-          python tools/check_abi_surface.py --library "$build/c11/libnexaloid.so"
+          export NEXALOID_LIB="$PWD/$build/libnexaloid.so"
+          python tools/check_abi_surface.py --library "$build/libnexaloid.so"
           python tools/check_abi_surface.py --library core/zig-out/lib/libnexaloid.so
-          python tools/check_domain_bundle.py --provider "$build/c11/providers/nexaloid_plugin_entity_bmes.so"
+          python tools/check_domain_bundle.py --provider "$build/providers/nexaloid_plugin_entity_bmes.so"
           python tools/check_abi_buffer_lengths.py
           python tools/check_profile_surface.py
           python tools/check_c11_parity.py --library "$NEXALOID_LIB" --reference core/zig-out/lib/libnexaloid.so

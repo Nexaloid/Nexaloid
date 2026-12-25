@@ -1,0 +1,5 @@
+src/text/utf8.c
+src/text/unicode.c
+src/text/breaks.c
+src/text/segment.c
+src/decoder/lattice.c

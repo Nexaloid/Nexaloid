@@ -190,8 +190,7 @@ def mirror_problems(
 def c11_definitions() -> set[str]:
     pattern = re.compile(r"^[\w *]+\b(nx_\w+)\s*\([^;{}]*\)\s*\{", re.MULTILINE)
     return {
-        symbol for path in (ROOT / "core/c11").glob("*.c")
-        if path.name not in {"test.c", "conformance.c"}
+        symbol for path in (ROOT / "core/src").rglob("*.c")
         for symbol in pattern.findall(path.read_text(encoding="utf-8"))
     }
 

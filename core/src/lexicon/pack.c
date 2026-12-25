@@ -1,7 +1,7 @@
 /* Language packs add a lexicon and, optionally, a profile and a connection table.
  * Publish all three under the engine write lock, or roll back the whole load. */
 #include "languages.h"
-#include "vendor/yyjson/yyjson.h"
+#include "yyjson.h"
 
 #define PACK_FILE_LIMIT (512u * 1024u * 1024u)
 

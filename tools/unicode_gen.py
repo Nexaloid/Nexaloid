@@ -6,7 +6,7 @@ grapheme/word-break properties, canonical/compatibility decompositions, primary
 composites and case folding are all derived from UCD 16.0.0.
 
 Usage:
-    python tools/unicode_gen.py --ucd .work/ucd-16.0.0 --out core/c11/unicode_data.inc
+    python tools/unicode_gen.py --ucd .work/ucd-16.0.0 --out core/generated/unicode_data.inc
 
 The UCD directory must contain: UnicodeData.txt, Scripts.txt,
 auxiliary/GraphemeBreakProperty.txt, auxiliary/WordBreakProperty.txt,

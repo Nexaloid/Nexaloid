@@ -1,7 +1,7 @@
 # C11 tokenizer runtime
 
 The shared library, static archive and two optional model providers build
-from C sources. The [public header](../include/nexaloid.h) is shared by all
+from C sources. The [public header](include/nexaloid.h) is shared by all
 native bindings. The [browser demo](wasm/README.md) uses the same tokenizer
 with a single-threaded, in-memory adapter.
 
@@ -26,7 +26,7 @@ in `bin/` on Windows or `lib/` on Linux and macOS. Set `NEXALOID_LIB` to
 the absolute path of the installed shared library when testing Python.
 The CMake build uses the bundled [yyjson](vendor/yyjson/LICENSE) parser.
 The providers use [miniz](providers/vendor/miniz/LICENSE) for decompression.
-The file digest helper uses the public-domain routines credited in `sha256.c`.
+The file digest helper uses the public-domain routines credited in [sha256.c](src/host/sha256.c).
 
 ## Cross builds and compatibility tests
 
@@ -40,7 +40,7 @@ zig build test
 
 CTest and `zig build test` exercise the components and the Unicode 16.0.0
 normalization, grapheme, word and sentence conformance files. CTest also
-runs the public C regression against shared and static libraries.
+checks candidate reuse and runs the public C regression against shared and static libraries.
 
 From the repository root, run `python tools/check_c11_parity.py` to build
 a private CMake candidate or pass `--library PATH` for an existing library.
@@ -69,12 +69,48 @@ repository root and compare the output with the checked-in table.
 ```powershell
 $out = ".work/unicode-$PID"
 python tools/unicode_gen.py --ucd .work/ucd-16.0.0 --out "$out/unicode_data.inc"
-git diff --no-index --ignore-cr-at-eol core/c11/unicode_data.inc "$out/unicode_data.inc"
+git diff --no-index --ignore-cr-at-eol core/generated/unicode_data.inc "$out/unicode_data.inc"
 ```
 
 The [Unicode license](UNICODE-LICENSE.txt) covers the generated data.
 
+## Source layout
+
+The public C API and plugin ABI are defined in [include](include).
+The implementation under [src](src) uses private headers. The generated Unicode
+table lives in [generated](generated), separate from handwritten code and test fixtures.
+The Python integration suite builds the [test plugins](tests/plugins) in temporary
+directories. Production providers have their own [build targets](providers/CMakeLists.txt).
+
+The [source lists](sources) contain one C file per line, relative to this directory.
+CMake, Zig, the browser builder and the native SDK packager read these lists.
+
+| List | Contents | Consumers |
+|---|---|---|
+| `components.txt` | Unicode processing and Viterbi algorithms | Component tests, browser and native libraries |
+| `portable.txt` | In-memory dictionaries, profiles and segmentation pipeline | Browser and native libraries |
+| `native.txt` | Host services and language pack loading | Native libraries |
+
+Add each runtime source to one list. Include new private headers in the SDK
+allowlist in [package_native_sdk.py](../tools/package_native_sdk.py).
+The SDK contains the runtime sources for a build with `BUILD_TESTING=OFF`.
+Use the repository checkout to run the tests.
+
 ## Internal contract
+
+[tokenize.c](src/pipeline/tokenize.c) coordinates one segment at a time.
+[candidates.c](src/pipeline/candidates.c) projects dictionary and rule matches
+back to complete clusters, applies boundary constraints and adds fallback edges.
+It releases temporary mapping tables before returning the cluster view and
+candidate edges. The segment owns both arrays until output is complete.
+
+Candidate and scoring plugins may change the graph before [decode.c](src/pipeline/decode.c)
+reads it. Decoding copies the selected edges into an independent path. Filters,
+expanders and taggers can edit that path without overwriting the candidate graph.
+[output.c](src/pipeline/output.c) reads the path for accurate and search modes,
+the graph for full mode, and both for recall search. The [pipeline test](tests/pipeline.c)
+decodes one graph twice with different transition costs and checks that the
+candidate bytes stay identical.
 
 The scanner records byte offsets. Grapheme and word boundaries use codepoint
 indices. Each folded codepoint records its original cluster, so a match
@@ -83,7 +119,7 @@ The legacy Turkic profile folds standalone ASCII `I` to `i` in the text
 stream and to `ı` in dictionary keys. This difference is preserved for
 compatibility and can prevent a dictionary match.
 
-The caller owns the buffers specified by `internal.h`. Cluster positions
+The caller owns the buffers specified by [internal.h](src/internal.h). Cluster positions
 are half-open, and each edge must advance at least one cluster. Unigram
 decoding scans stable start buckets. Bigram decoding preserves the original
 insertion order of edges ending at a given position. In either case the

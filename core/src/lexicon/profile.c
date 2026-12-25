@@ -1,6 +1,6 @@
 #include "languages.h"
 #include "unicode_data.inc"
-#include "vendor/yyjson/yyjson.h"
+#include "yyjson.h"
 
 #define FOLD_DEFAULT (NX_C11_NFKC | NX_C11_CASE)
 #define SCRIPT(s) {[SC_##s] = true}

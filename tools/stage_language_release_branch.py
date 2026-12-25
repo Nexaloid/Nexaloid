@@ -67,7 +67,7 @@ Search preserves every non-whitespace token on the Accurate path, including sing
 
 `NxToken.source` identifies the token origin. For rule tokens, a nonzero `flags` value is the custom rule's 1-based JSON array index. Plugin tokens use `flags` for plugin-defined subtypes.
 
-The C11 provider sources are `c11/providers/hmm.c` and `c11/providers/entity.c`.
+The C11 provider sources are `providers/hmm.c` and `providers/entity.c`.
 Load the matching release library with the supplied model configuration.
 
 - `lib/nexaloid_plugin_hmm_lattice.*` uses `{{"artifact":"data/hmm/bmes_hmm_wordhub_lattice.nxhmm","hmm_score":-14.0,"lexicon_score":-5.0,"thread_safe":true}}`.

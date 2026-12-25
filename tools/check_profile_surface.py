@@ -16,7 +16,8 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-CORE = ROOT / "core" / "c11"
+CORE = ROOT / "core"
+SRC = CORE / "src"
 HEADERS = (
     ROOT / "core" / "include" / "nexaloid.h",
     ROOT / "core" / "include" / "nexaloid_plugin.h",
@@ -50,7 +51,7 @@ def structs(path: Path) -> dict[str, list[str]]:
 
 
 def profile_fields() -> list[str]:
-    return structs(CORE / "runtime.h").get("NxProfile", [])
+    return structs(SRC / "runtime.h").get("NxProfile", [])
 
 
 def main() -> int:
@@ -60,22 +61,22 @@ def main() -> int:
         return 1
     print(f"{len(fields)} profile field(s): {', '.join(fields)}")
 
-    host = {p.name: source(p) for p in CORE.glob("*.c") if p.name not in {"test.c", "conformance.c"}}
-    readers = "\n".join(code for name, code in host.items() if name != "profile.c")
+    host = {p.relative_to(SRC).as_posix(): source(p) for p in SRC.rglob("*.c")}
+    readers = "\n".join(code for name, code in host.items() if name != "lexicon/profile.c")
     used = set(re.findall(r"(?:->|\.)\s*(\w+)", readers))
     problems = [f"NxProfile.{field} has no consumer outside profile.c" for field in fields if field not in used]
 
     providers = "\n".join(source(p) for p in (CORE / "providers").glob("*.c"))
-    used.update(re.findall(r"(?:->|\.)\s*(\w+)", host["profile.c"] + "\n" + providers))
+    used.update(re.findall(r"(?:->|\.)\s*(\w+)", host["lexicon/profile.c"] + "\n" + providers))
     for header in HEADERS:
         for name, members in structs(header).items():
             if name == "NxPluginChar":
                 # plugin.c borrows the scanner's NxC11Char array. The scanner uses
                 # positional initializers, so check the order and field count too.
-                layout = structs(CORE / "internal.h").get("NxC11Char")
+                layout = structs(SRC / "internal.h").get("NxC11Char")
                 if members != layout:
                     problems.append(f"{name} fields {members} differ from NxC11Char {layout}")
-                rows = re.findall(r"\(NxC11Char\)\s*\{([^{}]+)\}", host["segment.c"])
+                rows = re.findall(r"\(NxC11Char\)\s*\{([^{}]+)\}", host["text/segment.c"])
                 if not rows or any(len(row.rstrip(", \t\n").split(",")) != len(members) for row in rows):
                     problems.append(f"segment.c must initialize all {len(members)} {name} fields")
                 continue

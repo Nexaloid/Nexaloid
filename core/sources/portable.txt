@@ -1,0 +1,7 @@
+src/lexicon/dict.c
+src/lexicon/profile.c
+src/pipeline/rules.c
+src/pipeline/candidates.c
+src/pipeline/decode.c
+src/pipeline/output.c
+src/pipeline/tokenize.c

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Generate the language coverage table from the repositories and the running core.
 
-The policy columns come from the built-in profiles in `core/c11/profile.c`.
+The policy columns come from the built-in profiles in `core/src/lexicon/profile.c`.
 Each profile tokenizes a sample sentence. The resulting token sources show
 which dictionaries, rules and fallback policies actually contributed.
 
@@ -46,7 +46,7 @@ def compiled_profiles() -> list[str]:
 
 def profile_policy(tag: str) -> dict:
     """The static policy the compiled profile declares."""
-    path = ROOT / "core" / "c11" / "profile.c"
+    path = ROOT / "core" / "src/lexicon/profile.c"
     source = path.read_text(encoding="utf-8")
     table = re.search(r"\bNxProfile\s+builtin\[\]\s*=\s*\{(.*?)\};", source, re.DOTALL)
     row = re.search(r'\{\s*"' + re.escape(tag) + r'"\s*,([^{}]+)\}', table[1]) if table else None

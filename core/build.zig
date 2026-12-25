@@ -11,14 +11,14 @@ pub fn build(b: *std.Build) void {
     inline for (.{ std.builtin.LinkMode.dynamic, std.builtin.LinkMode.static }) |linkage| {
         const mod = b.createModule(.{ .target = target, .optimize = optimize, .link_libc = true, .strip = optimize != .debug });
         mod.addIncludePath(b.path("include"));
-        mod.addIncludePath(b.path("c11/vendor/yyjson"));
+        mod.addIncludePath(b.path("vendor/yyjson"));
         if (linkage == .dynamic) mod.addCMacro("NX_BUILD_SHARED", "1");
-        mod.addCSourceFiles(.{ .root = b.path("c11"), .files = &.{
-            "utf8.c",    "lattice.c",              "unicode.c",  "breaks.c", "segment.c",
-            "runtime.c", "sha256.c",               "tokenize.c", "output.c", "dict.c",
-            "profile.c", "pack.c",                 "rules.c",    "plugin.c", "bundle.c",
-            "batch.c",   "vendor/yyjson/yyjson.c",
-        }, .flags = flags });
+        mod.addIncludePath(b.path("src"));
+        mod.addIncludePath(b.path("generated"));
+        addGroup(b, mod, "components", flags);
+        addGroup(b, mod, "portable", flags);
+        addGroup(b, mod, "native", flags);
+        mod.addCSourceFile(.{ .file = b.path("vendor/yyjson/yyjson.c"), .flags = flags });
         const lib = b.addLibrary(.{ .name = "nexaloid", .linkage = linkage, .root_module = mod });
         // Static consumers supply their own C compiler runtime.
         if (linkage == .static) lib.bundle_compiler_rt = false;
@@ -30,14 +30,13 @@ pub fn build(b: *std.Build) void {
     const tests = b.step("test", "Run C11 component and Unicode conformance tests");
     inline for (.{ "test", "conformance" }) |name| {
         const mod = b.createModule(.{ .target = target, .optimize = optimize, .link_libc = true });
-        mod.addCSourceFiles(.{
-            .root = b.path("c11"),
-            .files = &.{ name ++ ".c", "utf8.c", "lattice.c", "unicode.c", "breaks.c", "segment.c" },
-            .flags = flags,
-        });
+        mod.addIncludePath(b.path("src"));
+        mod.addIncludePath(b.path("generated"));
+        addGroup(b, mod, "components", flags);
+        mod.addCSourceFile(.{ .file = b.path("tests/" ++ name ++ ".c"), .flags = flags });
         const exe = b.addExecutable(.{ .name = "c11_" ++ name, .root_module = mod });
         const run = b.addRunArtifact(exe);
-        if (comptime std.mem.eql(u8, name, "conformance")) run.addDirectoryArg(b.path("c11/testdata"));
+        if (comptime std.mem.eql(u8, name, "conformance")) run.addDirectoryArg(b.path("tests/testdata"));
         tests.dependOn(&run.step);
     }
 
@@ -51,18 +50,26 @@ pub fn build(b: *std.Build) void {
         const name = "nexaloid_plugin_" ++ entry[0];
         const mod = b.createModule(.{ .target = target, .optimize = .ReleaseFast, .link_libc = true, .strip = true });
         mod.addIncludePath(b.path("include"));
-        mod.addIncludePath(b.path("c11/vendor/yyjson"));
+        mod.addIncludePath(b.path("vendor/yyjson"));
         inline for (.{ "MINIZ_NO_DEFLATE_APIS", "MINIZ_NO_ARCHIVE_APIS", "MINIZ_NO_ZLIB_APIS", "MINIZ_NO_STDIO", "MINIZ_NO_TIME" }) |macro| mod.addCMacro(macro, "1");
-        mod.addCSourceFiles(.{ .root = b.path("c11"), .files = &.{
+        mod.addCSourceFiles(.{ .files = &.{
             "providers/" ++ entry[1], "providers/common.c", "providers/vendor/miniz/miniz_tinfl.c", "vendor/yyjson/yyjson.c",
         }, .flags = flags });
         const plugin = b.addLibrary(.{ .name = name, .linkage = .dynamic, .root_module = mod });
         plugins.dependOn(&b.addInstallFileWithDir(plugin.getEmittedBin(), if (windows) .bin else .lib, b.fmt("{s}{s}", .{ name, suffix })).step);
     }
 
-    const wasm = b.addSystemCommand(&.{ if (@import("builtin").os.tag == .windows) "python" else "python3", "c11/wasm/build.py", "--cc", b.graph.zig_exe, "-o" });
+    const wasm = b.addSystemCommand(&.{ if (@import("builtin").os.tag == .windows) "python" else "python3", "wasm/build.py", "--cc", b.graph.zig_exe, "-o" });
     wasm.setCwd(b.path("."));
     wasm.has_side_effects = true;
     const output = wasm.addOutputFileArg("nexaloid_wasm.wasm");
     b.step("wasm", "Build the standalone C11 browser module").dependOn(&b.addInstallFileWithDir(output, .bin, "nexaloid_wasm.wasm").step);
+}
+
+fn addGroup(b: *std.Build, mod: *std.Build.Module, comptime name: []const u8, flags: []const []const u8) void {
+    const files = @embedFile("sources/" ++ name ++ ".txt");
+    var lines = std.mem.tokenizeAny(u8, files, "\r\n");
+    while (lines.next()) |file| {
+        mod.addCSourceFile(.{ .file = b.path(file), .flags = flags });
+    }
 }

@@ -15,8 +15,8 @@ the extracted SDK directory.
 ```powershell
 $dir = ".work/browser-$PID"
 $wasm = "$dir/nexaloid_wasm.wasm"
-python c11/wasm/build.py --cc "$env:WASI_SDK_PATH/bin/clang" -o $wasm
-node c11/wasm/check.mjs $wasm
+python wasm/build.py --cc "$env:WASI_SDK_PATH/bin/clang" -o $wasm
+node wasm/check.mjs $wasm
 ```
 
 A system Clang with WebAssembly support, `wasm-ld`, compiler runtime builtins
@@ -32,7 +32,7 @@ instantiate the binary with an empty import object.
 
 The check compares every module against the token spans and sources in
 `golden.json`. To compare an additional build, pass its path as the second
-argument to `node c11/wasm/check.mjs`.
+argument to `node wasm/check.mjs`.
 
 The comparison checks each token's start, end, and source across 19 language
 profiles. Cases include combining marks, emoji sequences, dictionary overlap,
@@ -51,7 +51,7 @@ after calls that can grow it.
 | `demo_add_word(ptr, len, score)` | Returns 0 on success, 1 before initialization, or 2 on failure. |
 | `demo_tokenize(ptr, len)` | Returns the number of tokens, or 0 for empty output or failure. |
 | `demo_result_start(i)`, `demo_result_end(i)` | Return the inclusive start and exclusive end byte offsets. |
-| `demo_result_source(i)` | Returns the token source ID defined in [nexaloid.h](../../include/nexaloid.h). |
+| `demo_result_source(i)` | Returns the token source ID defined in [nexaloid.h](../include/nexaloid.h). |
 
 Read indices from zero through the returned count minus one. Results remain
 available until the next tokenization or successful initialization.

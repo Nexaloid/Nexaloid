@@ -385,29 +385,32 @@ python tools/rule_audit.py data/rules/v4_sample_rules.json data/badcases/rules_v
 
 ## 架构
 
-```text
-UTF-8 text
-  → Scanner（codepoints + byte/char offsets + class）
-  → Dictionary Matcher（双数组 trie 遍历 + overlay trie）
-  → Rule Matcher（内置/自定义规则）
-  → CandidateProvider Plugins（可选 HMM/NER/领域候选）
-  → Lattice（所有来自 dict/rule/plugin/unknown 的候选边）
-  → Viterbi Decoder（全局最优路径）
-  → Token Stream（过滤、偏移保持）
-```
+各语言绑定共用[公开 C 接口](core/include/nexaloid.h)。原生库和[浏览器模块](core/wasm/README.md)共用 C11 分词流程。
+原生宿主还负责文件访问、锁、批处理和动态插件。
 
-各语言绑定通过 `libnexaloid` 的 C ABI 调用分词器。原生库、HMM 和实体 BMES 插件以及[浏览器模块](core/c11/wasm/README.md)均使用 C11。
+```text
+UTF-8 文本
+  → 识别字素簇，记录原文偏移，划分分段单元
+  → 匹配词典和规则，补充边界与未登录词候选
+  → 可选插件提供候选并调整边分数
+  → 一元或二元维特比解码
+  → 可选插件过滤、扩展路径并标注词性
+  → 按模式输出并还原原文偏移
+```
 
 ### 核心源文件
 
-| `core/c11/` 下的文件 | 职责 |
+| `core/` 下的目录 | 职责 |
 |---|---|
-| `runtime.c`、`batch.c` | 引擎生命周期、诊断、锁和批处理输出 |
-| `utf8.c`、`unicode.c`、`breaks.c`、`segment.c` | Unicode 处理、原文偏移与分段 |
-| `dict.c`、`profile.c`、`pack.c` | 词典、语言配置与语言包 |
-| `rules.c`、`tokenize.c` | 规则、候选生成、约束与未登录词处理 |
-| `lattice.c`、`output.c` | Viterbi 解码与四种输出模式 |
-| `plugin.c`、`bundle.c`、`providers/` | 插件钩子、领域包与模型插件 |
+| [src/text](core/src/text) | UTF-8、归一化、Unicode 边界与原文位置映射 |
+| [src/lexicon](core/src/lexicon) | 词典、语言配置、语言包与转移分数 |
+| [src/pipeline](core/src/pipeline) | 长文本切分、规则、候选生成、解码器选择与输出模式 |
+| [src/decoder](core/src/decoder) | 候选边的稳定索引与维特比算法 |
+| [src/host](core/src/host) | 引擎生命周期、批处理接口、诊断、插件调用与领域包 |
+| [providers](core/providers) | 可选的 HMM 和实体 BMES 插件 |
+| [tests](core/tests) | 组件测试、Unicode 一致性检查、路径复验与插件测试样例 |
+
+[分词流程说明](core/README.md#internal-contract)介绍了四种输出模式如何使用候选图和解码路径。
 
 ---
 
@@ -512,7 +515,7 @@ Python 与 Node 绑定会代为生成该配置（`hmm_plugin_config()` / `hmmPlu
 
 ### 实体 BMES 插件
 
-`core/c11/providers/entity.c` 是面向实体名词的模型型 CandidateProvider。它通过 mmap 加载独立 `NexaloidBMES` 项目产出的 `.nxbmes` artifact，使用带字符、字符类别和 gazetteer 哈希特征的 O/B/M/E/S 平均感知机解码器，可以提出基础词典中不存在的实体候选，默认仍为显式启用。
+`core/providers/entity.c` 是面向实体名词的模型型 CandidateProvider。它通过 mmap 加载独立 `NexaloidBMES` 项目产出的 `.nxbmes` artifact，使用带字符、字符类别和 gazetteer 哈希特征的 O/B/M/E/S 平均感知机解码器，可以提出基础词典中不存在的实体候选，默认仍为显式启用。
 
 源码仓库在核心库构建完成后，可用下面的命令构建并暂存原生插件：
 
@@ -609,7 +612,7 @@ NxStatus  nx_load_plugin(NxEngine *engine, const char *plugin_path,
 
 ### 词性标注
 
-词典词条从 TSV 第三列（或 NXDICT2 的词性区）携带 jieba 风格 tag。核心在 `core/c11/runtime.c` 维护稳定 ID 表：`0` 为未知，随后为 `a, ad, ag, an, b, c, d, df, dg, e, f, g, h, i, j, k, l, m, mg, mq, n, ng, nr, nrfg, nrt, ns, nt, nz, nx, o, p, q, r, rg, rr, rz, s, t, tg, u, ud, ug, uj, ul, uv, uz, v, vd, vg, vi, vn, vq, w, x, y, z, zg`，只允许追加。
+词典词条从 TSV 第三列（或 NXDICT2 的词性区）携带 jieba 风格 tag。核心在 `core/src/host/runtime.c` 维护稳定 ID 表：`0` 为未知，随后为 `a, ad, ag, an, b, c, d, df, dg, e, f, g, h, i, j, k, l, m, mg, mq, n, ng, nr, nrfg, nrt, ns, nt, nz, nx, o, p, q, r, rg, rr, rz, s, t, tg, u, ud, ug, uj, ul, uv, uz, v, vd, vg, vi, vn, vq, w, x, y, z, zg`，只允许追加。
 
 `nx_pos_tag_name(uint16_t pos_id)` 返回静态 tag 名，`0` 或越界返回 `NULL`。Python 暴露 `token.pos`，Rust 为 `token.pos()`，Go 为 `token.Pos`，Node.js 为 `token.pos`，Zig 为 `token.posName()`；C/C++ 直接调用 ABI。运行时 `add_word(word, freq, tag)` 仍会警告，因为 `nx_add_word` ABI 没有 tag 参数；带词性词条请通过 TSV/NXDICT 词典提供。
 
@@ -652,7 +655,7 @@ python tools/validate_overlay.py data/dict/generated/overlay.generated.tsv
 
 ## 开发
 
-使用 C11 编译器和 CMake 即可构建原生库和两个模型插件。下列命令适用于 Windows PowerShell 和 Ninja。交叉编译与回归检查见[构建指南](core/c11/README.md)。
+使用 C11 编译器和 CMake 即可构建原生库和两个模型插件。下列命令适用于 Windows PowerShell 和 Ninja。交叉编译与回归检查见[构建指南](core/README.md)。
 
 ```powershell
 cd core

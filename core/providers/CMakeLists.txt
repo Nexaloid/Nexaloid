@@ -7,7 +7,7 @@ install(FILES vendor/miniz/LICENSE DESTINATION share/nexaloid RENAME MINIZ-LICEN
 
 function(nx_provider target source)
     add_library(${target} SHARED ${source} common.c)
-    target_include_directories(${target} PRIVATE ../../include)
+    target_include_directories(${target} PRIVATE "../include")
     target_link_libraries(${target} PRIVATE yyjson nx_inflate Threads::Threads)
     install(TARGETS ${target} RUNTIME DESTINATION bin LIBRARY DESTINATION lib)
     set_target_properties(${target} PROPERTIES PREFIX "" C_VISIBILITY_PRESET hidden)

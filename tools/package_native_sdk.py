@@ -199,12 +199,12 @@ def copy_fixture_pack(root: Path) -> None:
 
 # Explicit list so in-tree build products and local experiments never enter an SDK.
 C11_SOURCES = {
-    "": (
-        "CMakeLists.txt", "batch.c", "breaks.c", "bundle.c", "conformance.c", "dict.c", "internal.h", "languages.h",
-        "lattice.c", "output.c", "pack.c", "plugin.c", "plugin_host.h", "profile.c", "rules.c",
-        "runtime.c", "runtime.h", "segment.c", "sha256.c", "test.c", "tokenize.c", "unicode.c",
-        "unicode_data.inc", "UNICODE-LICENSE.txt", "utf8.c", "version.h",
-    ),
+    "": ("CMakeLists.txt", "UNICODE-LICENSE.txt"),
+    "generated": ("unicode_data.inc",),
+    "src": ("internal.h", "runtime.h"),
+    "src/host": ("plugin_host.h", "version.h"),
+    "src/lexicon": ("languages.h",),
+    "src/pipeline": ("pipeline.h",),
     "vendor/yyjson": ("LICENSE", "yyjson.c", "yyjson.h"),
     "providers": ("CMakeLists.txt", "common.c", "common.h", "entity.c", "hmm.c"),
     "providers/vendor/miniz": (
@@ -215,10 +215,18 @@ C11_SOURCES = {
 
 
 def copy_c11_sources(root: Path) -> None:
-    source = ROOT / "core" / "c11"
+    source = ROOT / "core"
+    for group in ("components", "portable", "native"):
+        manifest = Path("sources") / f"{group}.txt"
+        copy(source / manifest, root / manifest)
+        for entry in (source / manifest).read_text(encoding="utf-8").splitlines():
+            path = Path(entry)
+            if path.parts[:1] != ("src",) or ".." in path.parts or path.suffix != ".c":
+                raise ValueError(f"{manifest}: invalid runtime source {entry!r}")
+            copy(source / path, root / path)
     for directory, names in C11_SOURCES.items():
         for name in names:
-            copy(source / directory / name, root / "c11" / directory / name)
+            copy(source / directory / name, root / directory / name)
 
 
 C11_BUILD = """## Build the C11 runtime and model providers
@@ -227,7 +235,7 @@ From the package root, use CMake 3.16 or later and a C11 compiler.
 The build uses the bundled yyjson parser and miniz decompressor.
 
 ```sh
-cmake -S c11 -B build -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF
 cmake --build build --config Release
 cmake --install build --config Release --prefix rebuilt
 ```
@@ -237,8 +245,8 @@ Linux and macOS. To compile only the providers, replace the build and install st
 `cmake --build build --config Release --target nexaloid_plugin_hmm_lattice nexaloid_plugin_entity_bmes`.
 The provider libraries appear under `build/providers/`, possibly in a configuration subdirectory.
 
-The C11 sources include the Unicode data license in `c11/UNICODE-LICENSE.txt`, the yyjson
-license in `c11/vendor/yyjson/LICENSE`, and the miniz license in `c11/providers/vendor/miniz/LICENSE`.
+The C11 sources include the Unicode data license in `UNICODE-LICENSE.txt`, the yyjson
+license in `vendor/yyjson/LICENSE`, and the miniz license in `providers/vendor/miniz/LICENSE`.
 Keep these notices with any redistributed copies.
 """
 
@@ -299,8 +307,8 @@ Search preserves every non-whitespace token on the Accurate path, including sing
 - `data/dict/nexaloid.nxdict`: bundled dictionary
 - `data/hmm/`: optional BMES HMM lattice artifact and manifest
 - `data/entity/`: bundled release-safe entity BMES artifact, manifest, and notices
-- `c11/` contains the native runtime sources and CMake project
-- `c11/providers/hmm.c` and `c11/providers/entity.c` implement the candidate providers
+- `src/` contains the runtime sources. Build from the package root with CMake.
+- `providers/hmm.c` and `providers/entity.c` implement the candidate providers
 - `examples/` contains language examples
 
 Set the runtime library path to `lib/` before running examples. On Windows, link

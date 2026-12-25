@@ -16,7 +16,7 @@ MAGIC = b"NXDICT4\0"
 LEGACY_MAGIC_V1 = b"NXDICT1\0"
 LEGACY_MAGIC_V2 = b"NXDICT2\0"
 FOLD_FORMS = {"none": 0, "nfc": 1, "nfkc": 2}
-# Must match the default language profile in core/c11/profile.c.
+# Must match the default language profile in core/src/lexicon/profile.c.
 DEFAULT_FOLD = "nfkc"
 DEFAULT_CASEFOLD = True
 MAX_FILE_BYTES = 512 * 1024 * 1024
@@ -27,14 +27,14 @@ MAX_STATES = 16_000_000
 MAX_ENTRIES = 4_000_000
 MAX_FLOAT32 = 3.4028234663852886e38
 
-# Must match core/c11/runtime.c: IDs are part of the NXDICT ABI. Append only.
+# Must match core/src/host/runtime.c: IDs are part of the NXDICT ABI. Append only.
 POS_TAGS = (
     "", "a", "ad", "ag", "an", "b", "c", "d", "df", "dg", "e", "f", "g", "h", "i",
     "j", "k", "l", "m", "mg", "mq", "n", "ng", "nr", "nrfg", "nrt", "ns", "nt",
     "nz", "nx", "o", "p", "q", "r", "rg", "rr", "rz", "s", "t", "tg", "u", "ud",
     "ug", "uj", "ul", "uv", "uz", "v", "vd", "vg", "vi", "vn", "vq", "w", "x", "y",
     "z", "zg",
-    # Universal Dependencies block; must match core/c11/runtime.c.
+    # Universal Dependencies block; must match core/src/host/runtime.c.
     "ADJ", "ADP", "ADV", "AUX", "CCONJ", "DET", "INTJ", "NOUN", "NUM", "PART",
     "PRON", "PROPN", "PUNCT", "SCONJ", "SYM", "VERB", "X",
 )

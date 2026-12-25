@@ -14,8 +14,8 @@ from platform_tag import platform_tag
 
 ROOT = Path(__file__).resolve().parents[1]
 PLUGIN_SOURCES = {
-    "hmm_lattice": ROOT / "core/c11/providers/hmm.c",
-    "entity_bmes": ROOT / "core/c11/providers/entity.c",
+    "hmm_lattice": ROOT / "core/providers/hmm.c",
+    "entity_bmes": ROOT / "core/providers/entity.c",
 }
 
 
@@ -140,7 +140,7 @@ def source_digest(source: Path) -> str:
     """Invalidate cached providers when any shared dependency changes."""
     core = ROOT / "core"
     inputs = [source, core / "build.zig", source.parent / "common.c", source.parent / "common.h"]
-    for folder in (source.parent / "vendor", core / "c11/vendor", core / "include"):
+    for folder in (source.parent / "vendor", core / "vendor", core / "include"):
         inputs.extend(sorted(p for p in folder.rglob("*") if p.suffix in (".h", ".c")))
     digest = hashlib.sha256()
     for path in inputs:

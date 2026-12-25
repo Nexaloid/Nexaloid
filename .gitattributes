@@ -10,3 +10,6 @@ data/testdata/** -text
 # the dictionary a consumer tokenizes with.
 bindings/go/nexaloid/data/** -text
 bindings/go/nexaloid/lib/** -text
+
+# zig fmt requires LF even in a Windows checkout.
+core/build.zig text eol=lf

@@ -24,10 +24,10 @@ CORE_NAMES = ("nexaloid", "libnexaloid")
 
 
 def current_version() -> bytes:
-    source = (ROOT / "core" / "c11" / "version.h").read_text(encoding="utf-8")
+    source = (ROOT / "core" / "src/host/version.h").read_text(encoding="utf-8")
     match = re.search(r'#define NX_RUNTIME_VERSION "([^"]+)"', source)
     if not match:
-        raise SystemExit("cannot read NX_RUNTIME_VERSION from core/c11/version.h")
+        raise SystemExit("cannot read NX_RUNTIME_VERSION from core/src/host/version.h")
     return match.group(1).encode()
 
 

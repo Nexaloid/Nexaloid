@@ -31,7 +31,7 @@ UNSPACED_HINT = "lattice"
 
 def known_scripts() -> list[str]:
     """Script names the compiled tables recognise, lower-cased as profiles spell them."""
-    path = ROOT / "core" / "c11" / "unicode_data.inc"
+    path = ROOT / "core" / "generated/unicode_data.inc"
     tables = path.read_text(encoding="utf-8")
     match = re.search(r"\bscript_names\[\]\s*=\s*\{([^{}]+)\};", tables)
     names = re.findall(r'"([A-Za-z_0-9-]+)"', match[1]) if match else []

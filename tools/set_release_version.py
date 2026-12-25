@@ -87,16 +87,16 @@ def is_calver(version: str) -> bool:
 def current_runtime_version() -> str:
     match = re.search(
         r'#define NX_RUNTIME_VERSION "([^"]+)"',
-        (ROOT / "core" / "c11" / "version.h").read_text(encoding="utf-8"),
+        (ROOT / "core" / "src/host/version.h").read_text(encoding="utf-8"),
     )
     if not match:
-        raise SystemExit("core/c11/version.h: NX_RUNTIME_VERSION declaration not found")
+        raise SystemExit("core/src/host/version.h: NX_RUNTIME_VERSION declaration not found")
     return match.group(1)
 
 
 def set_core(version: str, runtime_version: str) -> None:
     replace(
-        "core/c11/version.h",
+        "core/src/host/version.h",
         r'#define NX_RUNTIME_VERSION "[^"]+"',
         f'#define NX_RUNTIME_VERSION "{runtime_version}"',
     )

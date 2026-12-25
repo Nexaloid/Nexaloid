@@ -72,7 +72,7 @@ def entity_plugin_name() -> str:
 
 
 def build_fixture(tmp_path: Path, stem: str) -> Path:
-    source = ROOT / "tools" / f"{stem}.c"
+    source = ROOT / "core/tests/plugins" / f"{stem}.c"
     name = "nexaloid_plugin_demo_candidate" if stem == "demo_candidate_plugin" else stem
     output = tmp_path / (name + SUFFIX)
     if output.exists():

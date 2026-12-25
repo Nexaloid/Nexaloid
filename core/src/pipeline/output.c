@@ -1,4 +1,4 @@
-#include "runtime.h"
+#include "pipeline.h"
 
 /* Search identity includes provenance, while full and recall collapse
  * identical spans after ranking. Keep this ordering shared by all modes. */

@@ -59,5 +59,5 @@ def stage_notices(directory: Path) -> None:
     texts = []
     for name, path in (("Unicode", "UNICODE-LICENSE.txt"), ("yyjson", "vendor/yyjson/LICENSE"),
                        ("miniz", "providers/vendor/miniz/LICENSE")):
-        texts.append(name + "\n\n" + (CORE / "c11" / path).read_text(encoding="utf-8").strip())
+        texts.append(name + "\n\n" + (CORE / path).read_text(encoding="utf-8").strip())
     (directory / "NATIVE-NOTICES.txt").write_bytes(("\n\n".join(texts) + "\n").encode("utf-8"))

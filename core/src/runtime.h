@@ -49,8 +49,6 @@ char *nx_join(const char *dir, const char *relative);
 NxStatus nx_read_file(const char *path, size_t limit, uint8_t **data, size_t *len);
 FILE *nx_open_file(const char *path);
 NxStatus nx_sha256_file(const char *path, char hex[65]);
-NxStatus nx_output(const NxEngine *engine, NxMode mode, const NxEdges *all, const NxEdges *path,
-                   const NxC11Char *chars, size_t count, NxEdges *out);
 NxStatus nx_push(NxEdges *edges, NxC11Edge edge);
 NxStatus nx_plugin_candidate(NxEdges *edges, NxC11Edge edge);
 
@@ -78,10 +76,12 @@ NxStatus nx_dict_match(const NxEngine *engine, uint32_t index, const uint32_t *f
                        NxEmit emit, void *ctx);
 float nx_transition(const NxEngine *engine, const NxC11Edge *left, const NxC11Edge *right);
 
-/* Rules receive original codepoints; the host projects emitted spans. */
+/* Native batch requests and the single-segment browser adapter. */
 NxStatus nx_collect_segment(NxEngine *e, const char *text, size_t bytes, NxEdges *out);
 NxStatus nx_collect(NxEngine *engine, const char *text, size_t bytes, NxMode mode, NxToken **tokens,
                     size_t *count);
+
+/* Rules receive original codepoints. Candidate generation projects their spans. */
 void nx_rules_free(NxEngine *engine);
 NxStatus nx_rules_match(const NxEngine *engine, const NxC11Char *chars, size_t n, NxEmit emit, void *ctx);
 

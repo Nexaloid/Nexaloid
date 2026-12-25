@@ -421,29 +421,34 @@ python tools/rule_audit.py data/rules/v4_sample_rules.json data/badcases/rules_v
 
 ## Architecture
 
-```text
-UTF-8 text
-  -> Scanner (codepoints + byte/char offsets + class)
-  -> Dictionary Matcher (double-array trie traversal + overlay trie)
-  -> Rule Matcher (built-in/custom rules)
-  -> CandidateProvider Plugins (optional HMM/NER/domain candidates)
-  -> Lattice (all candidate edges from dict/rule/plugin/unknown sources)
-  -> Viterbi Decoder (globally best path)
-  -> Token Stream (filtering, offset preservation)
-```
+All bindings call the public [C ABI](core/include/nexaloid.h). The native library and
+[browser module](core/wasm/README.md) share the C11 segmentation pipeline.
+The native host also manages files, locks, batches and dynamic plugins.
 
-All bindings use the C ABI of `libnexaloid`. The native library, HMM and entity BMES providers, and [browser module](core/c11/wasm/README.md) use C11.
+```text
+UTF-8 input
+  -> grapheme clusters, original offsets and segmentation units
+  -> dictionary and rule matches, boundary and unknown-word fallbacks
+  -> optional candidate providers and edge scorers
+  -> unigram or bigram Viterbi decoding
+  -> optional path filters, expanders and POS tagging
+  -> mode-specific output with original offsets
+```
 
 ### Core source files
 
-| File under `core/c11/` | Responsibility |
+| Directory under `core/` | Responsibility |
 |---|---|
-| `runtime.c`, `batch.c` | Engine lifetime, diagnostics, locks and batch output |
-| `utf8.c`, `unicode.c`, `breaks.c`, `segment.c` | Unicode processing, original offsets and segmentation units |
-| `dict.c`, `profile.c`, `pack.c` | Dictionaries, language profiles and language packs |
-| `rules.c`, `tokenize.c` | Rules, candidates, constraints and unknown words |
-| `lattice.c`, `output.c` | Viterbi decoding and the four output modes |
-| `plugin.c`, `bundle.c`, `providers/` | Plugin hooks, domain bundles and model providers |
+| [src/text](core/src/text) | UTF-8, normalization, Unicode boundaries and offset mapping |
+| [src/lexicon](core/src/lexicon) | Dictionaries, language profiles, packs and transition costs |
+| [src/pipeline](core/src/pipeline) | Chunking, rules, candidate generation, decoder selection and output modes |
+| [src/decoder](core/src/decoder) | Stable edge indexing and Viterbi algorithms |
+| [src/host](core/src/host) | Engine lifetime, batch API, diagnostics, plugin hooks and domain bundles |
+| [providers](core/providers) | Optional HMM and entity BMES plugins |
+| [tests](core/tests) | Component tests, Unicode conformance, path replay and plugin fixtures |
+
+The [pipeline contract](core/README.md#internal-contract) explains how a candidate
+graph and the selected path are used by the four output modes.
 
 ---
 
@@ -593,7 +598,7 @@ instead of hardcoding a per-plugin schema. `tools/describe_plugins.py` prints th
 
 ### Entity BMES Plugin
 
-`core/c11/providers/entity.c` is a model-backed CandidateProvider for entity nouns. It memory-maps a `.nxbmes` artifact produced by the separate `NexaloidBMES` project and runs an O/B/M/E/S averaged-perceptron decoder with hashed character, character-class, and gazetteer features. It remains opt-in and can propose entities that are absent from the base dictionary.
+`core/providers/entity.c` is a model-backed CandidateProvider for entity nouns. It memory-maps a `.nxbmes` artifact produced by the separate `NexaloidBMES` project and runs an O/B/M/E/S averaged-perceptron decoder with hashed character, character-class, and gazetteer features. It remains opt-in and can propose entities that are absent from the base dictionary.
 
 Source checkouts can build and stage the native plugin after building the core library:
 
@@ -690,7 +695,7 @@ Every token contains these fields:
 
 ### Part-of-Speech Tags
 
-Dictionary entries carry a jieba-style tag from the TSV third column (or the NXDICT2 POS section). The core keeps a stable ID table in `core/c11/runtime.c`: `0` is unknown, then `a, ad, ag, an, b, c, d, df, dg, e, f, g, h, i, j, k, l, m, mg, mq, n, ng, nr, nrfg, nrt, ns, nt, nz, nx, o, p, q, r, rg, rr, rz, s, t, tg, u, ud, ug, uj, ul, uv, uz, v, vd, vg, vi, vn, vq, w, x, y, z, zg`. IDs are append-only.
+Dictionary entries carry a jieba-style tag from the TSV third column (or the NXDICT2 POS section). The core keeps a stable ID table in `core/src/host/runtime.c`: `0` is unknown, then `a, ad, ag, an, b, c, d, df, dg, e, f, g, h, i, j, k, l, m, mg, mq, n, ng, nr, nrfg, nrt, ns, nt, nz, nx, o, p, q, r, rg, rr, rz, s, t, tg, u, ud, ug, uj, ul, uv, uz, v, vd, vg, vi, vn, vq, w, x, y, z, zg`. IDs are append-only.
 
 `const char *nx_pos_tag_name(uint16_t pos_id)` returns a static tag name, or `NULL` for `0`/out-of-range. Python exposes `token.pos`, Rust `token.pos()`, Go `token.Pos`, Node.js `token.pos`, and Zig `token.posName()`; C/C++ call the ABI directly. A runtime `add_word(word, freq, tag)` still warns because the `nx_add_word` ABI has no tag parameter; ship tagged words through a TSV/NXDICT dictionary instead.
 
@@ -744,7 +749,7 @@ python tools/validate_overlay.py data/dict/generated/overlay.generated.tsv
 
 ## Development
 
-A C11 compiler and CMake build the native libraries and both providers. These commands use PowerShell on Windows with Ninja. See the [build guide](core/c11/README.md) for cross-compilation and regression tests.
+A C11 compiler and CMake build the native libraries and both providers. These commands use PowerShell on Windows with Ninja. See the [build guide](core/README.md) for cross-compilation and regression tests.
 
 ```powershell
 cd core

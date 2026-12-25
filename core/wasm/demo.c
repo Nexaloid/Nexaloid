@@ -1,5 +1,5 @@
 /* Single-threaded, in-memory adapter for the browser demo. */
-#include "../languages.h"
+#include "lexicon/languages.h"
 
 static NxEngine engine = {.next_word_id = 1};
 static NxEdges results;

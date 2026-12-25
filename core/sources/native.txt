@@ -1,0 +1,6 @@
+src/host/runtime.c
+src/host/sha256.c
+src/host/batch.c
+src/host/plugin.c
+src/host/bundle.c
+src/lexicon/pack.c
