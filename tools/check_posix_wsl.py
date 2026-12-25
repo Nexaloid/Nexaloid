@@ -49,7 +49,7 @@ def prepare_rust() -> tuple[Path, Path]:
     there. `zig cc` is the linker, through a wrapper because cargo takes the linker as a single
     program name and `zig cc` is two words.
     """
-    wrapper = ROOT / ".work" / "zigcc.cmd"
+    wrapper = ROOT / ".work" / f"zigcc-{RUN_ID}.cmd"
     wrapper.parent.mkdir(exist_ok=True)
     zig = shutil.which("zig") or "zig"
     wrapper.write_text(
@@ -87,7 +87,7 @@ def prepare_go() -> tuple[Path, Path]:
     Go needs cgo to call the C ABI, and cgo needs a C compiler for the target; `zig cc` is that
     compiler through the same wrapper the Rust build uses.
     """
-    wrapper = ROOT / ".work" / "zigcc.cmd"
+    wrapper = ROOT / ".work" / f"zigcc-{RUN_ID}.cmd"
     wrapper.parent.mkdir(exist_ok=True)
     zig = shutil.which("zig") or "zig"
     wrapper.write_text(
@@ -239,6 +239,7 @@ def main() -> int:
         print("plugin   built the Linux providers")
     else:
         print(f"plugin   FAILED: {(plugins.stderr or '').strip()[-300:]}")
+        return 1
 
     suite_names = args.suite or sorted(SUITES) + sorted(SHELL_SUITES) + ["go", "rust"]
     root = wsl_path(ROOT)

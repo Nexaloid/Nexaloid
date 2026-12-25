@@ -49,7 +49,7 @@ def platform_key() -> str:
 
 
 def build_plugin(out: Path) -> None:
-    prefix = ROOT / ".work" / "domain-bundle-plugin"
+    prefix = out.parent / "build"
     result = build_plugins(prefix)
     if result.returncode != 0:
         raise SystemExit((result.stderr or "").strip()[-300:])
@@ -63,6 +63,7 @@ def sha256(path: Path) -> str:
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--artifact", type=Path, default=ROOT / "data" / "entity" / "entity_bmes_perceptron.nxbmes")
+    parser.add_argument("--provider", type=Path, help="test an already built entity BMES library")
     args = parser.parse_args()
     if not args.artifact.is_file():
         raise SystemExit(f"entity artifact not found: {args.artifact}")
@@ -85,7 +86,10 @@ def main() -> int:
         artifact = bundle / "entity" / args.artifact.name
         shutil.copyfile(args.artifact, artifact)
         plugin = bundle / "lib" / platform / plugin_name()
-        build_plugin(plugin)
+        if args.provider is None:
+            build_plugin(plugin)
+        else:
+            shutil.copyfile(args.provider.resolve(strict=True), plugin)
 
         manifest = {
             "schema": "nexaloid.domain.release.v1",

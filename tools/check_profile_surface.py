@@ -88,6 +88,28 @@ def struct_problems() -> list[str]:
     return problems
 
 
+def c11_profile_problems() -> list[str]:
+    directory = ROOT / "core" / "c11"
+    header = (directory / "runtime.h").read_text(encoding="utf-8")
+    match = re.search(r"typedef struct\s*\{([^{}]+)\}\s*NxProfile;", header)
+    if not match:
+        return ["NxProfile definition missing from runtime.h"]
+    body = re.sub(r"/\*.*?\*/", "", match.group(1), flags=re.DOTALL)
+    fields = []
+    for group in body.split(";"):
+        if group.strip():
+            for field in group.split(","):
+                fields.append(field.strip().split("[")[0].split()[-1].lstrip("*"))
+    readers = "\n".join(
+        path.read_text(encoding="utf-8")
+        for path in directory.glob("*.c") if path.name not in {"test.c", "profile.c"}
+    )
+    return [
+        f"NxProfile.{field} has no consumer outside profile.c" for field in fields
+        if not re.search(r"(?:->|\.)" + re.escape(field) + r"\b", readers)
+    ]
+
+
 def main() -> int:
     fields = profile_fields()
     if not fields:
@@ -113,7 +135,7 @@ def main() -> int:
         return 1
     print("every profile field is read by the engine")
 
-    problems = struct_problems()
+    problems = struct_problems() + c11_profile_problems()
     for problem in problems:
         print(f"UNREAD {problem}")
     if problems:

@@ -51,18 +51,18 @@ TARGETS.update({
 })
 
 PLUGINS = (
-    ("entity_bmes_plugin.zig", "nexaloid_plugin_entity_bmes"),
-    ("hmm_lattice_plugin.zig", "nexaloid_plugin_hmm_lattice"),
+    "nexaloid_plugin_entity_bmes",
+    "nexaloid_plugin_hmm_lattice",
 )
 
 VERSION_RE = re.compile(rb"\b\d+\.\d+\.\d+\b")
 
 
 def current_version() -> bytes:
-    source = (ROOT / "core" / "src" / "nexaloid_ffi.zig").read_text(encoding="utf-8")
-    match = re.search(r'const runtime_version = "([^"]+)"', source)
+    source = (ROOT / "core" / "c11" / "version.h").read_text(encoding="utf-8")
+    match = re.search(r'#define NX_RUNTIME_VERSION "([^"]+)"', source)
     if not match:
-        raise SystemExit("cannot read runtime_version from nexaloid_ffi.zig")
+        raise SystemExit("cannot read NX_RUNTIME_VERSION from core/c11/version.h")
     return match.group(1).encode()
 
 
@@ -138,7 +138,7 @@ def refresh(crate: str, version: bytes) -> None:
             print(f"{crate:15} static -> {(shim_artifact(crate, static_name)).stat().st_size:>9} bytes")
 
     suffix = plugin_suffix(crate)
-    for source_name, stem in PLUGINS:
+    for stem in PLUGINS:
         existing = shim_artifact(crate, f"{stem}{suffix}")
         if not existing.is_file():
             continue

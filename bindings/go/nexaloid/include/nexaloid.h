@@ -8,6 +8,14 @@
 extern "C" {
 #endif
 
+#if defined(NX_BUILD_SHARED) && defined(_WIN32)
+#define NX_API __declspec(dllexport)
+#elif defined(NX_BUILD_SHARED) && (defined(__GNUC__) || defined(__clang__))
+#define NX_API __attribute__((visibility("default")))
+#else
+#define NX_API
+#endif
+
 /* Opaque engine handle. Callers must create, use, and free it through the C ABI. */
 typedef struct NxEngine NxEngine;
 
@@ -160,7 +168,7 @@ typedef void (*NxBatchTokenCallback)(
 );
 
 /* Return the native runtime semantic version. The static string must not be freed. */
-const char *nx_runtime_version(void);
+NX_API const char *nx_runtime_version(void);
 
 /* Report whether this binary satisfies a declared core requirement.
 
@@ -171,29 +179,29 @@ const char *nx_runtime_version(void);
    This is the only definition of the compatibility rule. Bindings and domain loaders call
    it instead of re-implementing the comparison - they had drifted, with Python and Zig
    agreeing on "same major.minor" while Rust compared full version strings. */
-int nx_core_satisfies(const char *required);
+NX_API int nx_core_satisfies(const char *required);
 
 /* Return the stable POS tag name for a token's pos_id, or NULL when unknown.
    The static string must not be freed. */
-const char *nx_pos_tag_name(uint16_t pos_id);
+NX_API const char *nx_pos_tag_name(uint16_t pos_id);
 
 /* Return the UCD Script name for an NxPluginChar.script value ("Han", "Latin",
    "Devanagari", ...), or NULL when out of range. Static string. */
-const char *nx_script_name(uint16_t script);
+NX_API const char *nx_script_name(uint16_t script);
 
 /* Stable POS id for a dictionary tag, or 0 when unknown. Both the PKU namespace
    ("n", "nr", ...) and Universal Dependencies ("NOUN", "VERB", ...) resolve,
    because the two share one id space; nameOf() accepts either id. */
-uint16_t nx_pos_tag_id(const char *tag);
+NX_API uint16_t nx_pos_tag_id(const char *tag);
 
 /* Return the UCD General_Category name for an NxPluginChar.category value
    ("Ll", "Nd", "Mn", ...), or NULL when out of range. Static string. */
-const char *nx_category_name(uint16_t category);
+NX_API const char *nx_category_name(uint16_t category);
 
 /* Create an engine. On success, callers must release it with nx_engine_free.
    Configuration strings are borrowed only for this call. The engine uses the
    default language profile (zh-Hans). */
-NxStatus nx_engine_new(const NxConfig *config, NxEngine **out_engine);
+NX_API NxStatus nx_engine_new(const NxConfig *config, NxEngine **out_engine);
 
 /* Create an engine bound to a language profile, given its BCP 47 tag ("en", "ja",
    "zh-Hant", ...). An unknown tag returns NX_STATUS_INVALID_CONFIG rather than
@@ -206,17 +214,17 @@ NxStatus nx_engine_new(const NxConfig *config, NxEngine **out_engine);
    expands. The lexicon loaded into the engine must have been built with the same
    fold as the profile; a raw-codepoint dictionary pairs with a profile whose fold
    is the identity. */
-NxStatus nx_engine_new_with_profile(const NxConfig *config, const char *profile_tag, NxEngine **out_engine);
+NX_API NxStatus nx_engine_new_with_profile(const NxConfig *config, const char *profile_tag, NxEngine **out_engine);
 
 /* Number of language profiles compiled into this build. */
-uint32_t nx_profile_count(void);
+NX_API uint32_t nx_profile_count(void);
 
 /* BCP 47 tag of the profile at index, or NULL when out of range. The string is
    static and must not be freed. */
-const char *nx_profile_tag_at(uint32_t index);
+NX_API const char *nx_profile_tag_at(uint32_t index);
 
 /* BCP 47 tag of the profile an engine was created with, or NULL. Static string. */
-const char *nx_engine_profile_tag(NxEngine *engine);
+NX_API const char *nx_engine_profile_tag(NxEngine *engine);
 
 /* Add a lexicon that claims the scripts of `profile_tag`; the index is written to
    `out_index` when non-NULL. Index 0 is the primary lexicon (the one configured
@@ -226,11 +234,11 @@ const char *nx_engine_profile_tag(NxEngine *engine);
    engine can hold, for example, a Chinese and an English lexicon at once. Both
    sides fold with their own profile, and each dictionary must have been built with
    that profile's fold. */
-NxStatus nx_engine_add_lexicon(NxEngine *engine, const char *profile_tag, uint32_t *out_index);
+NX_API NxStatus nx_engine_add_lexicon(NxEngine *engine, const char *profile_tag, uint32_t *out_index);
 
 /* Load a dictionary into lexicon `index`.
    `kind` selects the slot: 0 = base, 1 = user, 2 = domain. */
-NxStatus nx_load_lexicon_dict(NxEngine *engine, uint32_t index, const char *path, uint32_t kind);
+NX_API NxStatus nx_load_lexicon_dict(NxEngine *engine, uint32_t index, const char *path, uint32_t kind);
 
 /* Sentence boundaries (UAX #29 §6.8), reported as byte ranges through a callback.
 
@@ -240,7 +248,7 @@ NxStatus nx_load_lexicon_dict(NxEngine *engine, uint32_t index, const char *path
    question marks all work. Invalid UTF-8 fails without invoking the callback. */
 typedef void (*NxSentenceCallback)(uint32_t start_byte, uint32_t end_byte, void *user_data);
 
-NxStatus nx_split_sentences(const uint8_t *text, size_t text_len, NxSentenceCallback callback, void *user_data);
+NX_API NxStatus nx_split_sentences(const uint8_t *text, size_t text_len, NxSentenceCallback callback, void *user_data);
 
 /* Create an engine whose primary language is defined by a JSON profile.
 
@@ -248,7 +256,7 @@ NxStatus nx_split_sentences(const uint8_t *text, size_t text_len, NxSentenceCall
    language that exists only as data becomes an engine's primary language — its
    segmentation policy, folding, unknown-word strategy, and search expansion. The JSON
    has the same shape `nx_load_profile` accepts. On failure `*out_engine` stays NULL. */
-NxStatus nx_engine_new_from_profile(
+NX_API NxStatus nx_engine_new_from_profile(
     const NxConfig *config,
     const uint8_t *json,
     size_t json_len,
@@ -264,10 +272,10 @@ NxStatus nx_engine_new_from_profile(
    its text still tokenizes: the tokens partition the input and each carries its
    script, cut at grapheme-cluster (or locked-run) granularity instead of at words.
    `load_profile` or a language pack is what turns that into word segmentation. */
-const char *nx_engine_profile_tag_for_script(NxEngine *engine, uint16_t script_id);
+NX_API const char *nx_engine_profile_tag_for_script(NxEngine *engine, uint16_t script_id);
 
 /* Number of lexicons attached to the engine, including the primary one. */
-uint32_t nx_engine_lexicon_count(NxEngine *engine);
+NX_API uint32_t nx_engine_lexicon_count(NxEngine *engine);
 
 /* Load a language profile from JSON and register it on the engine.
 
@@ -285,13 +293,13 @@ uint32_t nx_engine_lexicon_count(NxEngine *engine);
    `segmentation` is lattice | boundary | inner, `unknown` is single | run | model,
    `fold.form` is none | nfc | nfkc. Unknown script names and enum values are
    rejected. */
-NxStatus nx_load_profile(NxEngine *engine, const uint8_t *json, size_t json_len);
+NX_API NxStatus nx_load_profile(NxEngine *engine, const uint8_t *json, size_t json_len);
 
 /* Number of profiles registered at runtime on this engine. */
-uint32_t nx_engine_profile_count(NxEngine *engine);
+NX_API uint32_t nx_engine_profile_count(NxEngine *engine);
 
 /* BCP 47 tag of runtime profile `index`, or NULL when out of range. */
-const char *nx_engine_profile_tag_at(NxEngine *engine, uint32_t index);
+NX_API const char *nx_engine_profile_tag_at(NxEngine *engine, uint32_t index);
 
 /* Load a language pack directory.
 
@@ -314,7 +322,7 @@ const char *nx_engine_profile_tag_at(NxEngine *engine, uint32_t index);
 
    A pack that ships a domain dictionary should say `domain` so its tokens are
    distinguishable from the base lexicon. An unknown kind is rejected. */
-NxStatus nx_load_language_pack(NxEngine *engine, const char *pack_dir, const char *options_json);
+NX_API NxStatus nx_load_language_pack(NxEngine *engine, const char *pack_dir, const char *options_json);
 
 /* Attach connection costs indexed by POS class, or clear them with `costs == NULL`.
 
@@ -328,7 +336,7 @@ NxStatus nx_load_language_pack(NxEngine *engine, const char *pack_dir, const cha
    refused with a message naming both numbers, instead of being read past its end.
    Passing more than `rows * cols` is allowed and ignored. Dimensions above 65535 or
    zero are refused, and a non-finite cost is refused by index. */
-NxStatus nx_set_bigram_matrix(
+NX_API NxStatus nx_set_bigram_matrix(
     NxEngine *engine, const float *costs, size_t cost_count, uint32_t rows, uint32_t cols);
 
 /* Attach connection costs scoped to the scripts of `profile_tag`, or clear that
@@ -337,19 +345,19 @@ NxStatus nx_set_bigram_matrix(
    A scoped matrix wins over the engine-wide one for transitions whose tokens are
    written in those scripts, so a Japanese pack and a Chinese lexicon can carry
    different tables inside one engine. Two scopes may not overlap. */
-NxStatus nx_set_bigram_matrix_for(
+NX_API NxStatus nx_set_bigram_matrix_for(
     NxEngine *engine, const char *profile_tag, const float *costs, size_t cost_count,
     uint32_t rows, uint32_t cols);
 
 /* Free an engine. NULL is allowed. The caller must ensure no operation is in
    progress on the engine. */
-void nx_engine_free(NxEngine *engine);
+NX_API void nx_engine_free(NxEngine *engine);
 
 /* Configure built-in rule matcher behavior. enabled_mask uses 1u << NxRuleId.
    scores may be NULL; otherwise score_count entries override default rule scores
    in NxRuleId order. Existing defaults are 300 for structured rules and 3 for
    NX_RULE_ASCII_TERM. */
-NxStatus nx_set_rule_config(
+NX_API NxStatus nx_set_rule_config(
     NxEngine *engine,
     uint32_t enabled_mask,
     const float *scores,
@@ -360,18 +368,18 @@ NxStatus nx_set_rule_config(
    Parsing and validation are owned by
    the core so every language binding has identical behavior. Supported v1
    custom kinds are prefixed_number and charset_span. */
-NxStatus nx_load_rules_json(
+NX_API NxStatus nx_load_rules_json(
     NxEngine *engine,
     const char *json,
     size_t json_len
 );
 
 /* Remove custom rules loaded by nx_load_rules_json. Built-in rules remain. */
-NxStatus nx_clear_rules(NxEngine *engine);
+NX_API NxStatus nx_clear_rules(NxEngine *engine);
 
 /* Load a CandidateProvider plugin dynamic library into an engine.
    config_json may be NULL. Loaded plugins are released by nx_engine_free. */
-NxStatus nx_load_plugin(NxEngine *engine, const char *plugin_path, const char *config_json);
+NX_API NxStatus nx_load_plugin(NxEngine *engine, const char *plugin_path, const char *config_json);
 
 /* Provider metadata for an already-loaded plugin.  */
 typedef struct {
@@ -385,10 +393,10 @@ typedef struct {
 } NxPluginMetadata;
 
 /* Number of providers loaded on this engine. */
-NxStatus nx_plugin_count(NxEngine *engine, uint32_t *out_count);
+NX_API NxStatus nx_plugin_count(NxEngine *engine, uint32_t *out_count);
 
 /* Metadata of the provider at `index` (0-based, load order). */
-NxStatus nx_plugin_metadata_at(NxEngine *engine, uint32_t index, NxPluginMetadata *out_metadata);
+NX_API NxStatus nx_plugin_metadata_at(NxEngine *engine, uint32_t index, NxPluginMetadata *out_metadata);
 
 /* The provider's declared default config as JSON, or NULL when it declares none.
 
@@ -400,7 +408,7 @@ NxStatus nx_plugin_metadata_at(NxEngine *engine, uint32_t index, NxPluginMetadat
    The returned string is owned by the plugin and stays valid until the engine is freed.
    It contains defaults only: values the host must resolve (the artifact path) and flags
    the host decides (thread_safe) are not part of it. */
-NxStatus nx_plugin_default_config_at(NxEngine *engine, uint32_t index, const char **out_json);
+NX_API NxStatus nx_plugin_default_config_at(NxEngine *engine, uint32_t index, const char **out_json);
 
 /* Load a published domain release bundle in one call.
 
@@ -421,7 +429,7 @@ NxStatus nx_plugin_default_config_at(NxEngine *engine, uint32_t index, const cha
 
    Partial success is not rolled back: a dictionary loaded before a failing
    provider stays loaded, matching nx_load_plugin's behaviour. */
-NxStatus nx_load_domain_bundle(
+NX_API NxStatus nx_load_domain_bundle(
     NxEngine *engine,
     const char *release_dir,
     const char *options_json
@@ -432,7 +440,7 @@ NxStatus nx_load_domain_bundle(
    Concurrent tokenization on one engine is allowed when no plugins are loaded.
    With plugins, callers must serialize unless every plugin documents thread
    safety. Do not mutate the engine concurrently with tokenization. */
-NxStatus nx_tokenize(
+NX_API NxStatus nx_tokenize(
     NxEngine *engine,
     const char *text,
     size_t text_len,
@@ -446,7 +454,7 @@ NxStatus nx_tokenize(
    explicit and automatic worker counts are capped at NX_MAX_BATCH_THREADS.
    Loading any plugin currently forces one worker because plugin thread safety
    is not part of the ABI. */
-NxStatus nx_tokenize_batch(
+NX_API NxStatus nx_tokenize_batch(
     NxEngine *engine,
     const char *const *texts,
     const size_t *text_lens,
@@ -470,7 +478,7 @@ typedef struct {
     uint32_t count; /* tokens produced for this input */
 } NxTokenSpan;
 
-NxStatus nx_tokenize_batch_alloc(
+NX_API NxStatus nx_tokenize_batch_alloc(
     NxEngine *engine,
     const char *const *texts,
     const size_t *text_lens,
@@ -480,11 +488,11 @@ NxStatus nx_tokenize_batch_alloc(
     NxTokenBatch **out_batch
 );
 
-size_t nx_token_batch_token_count(const NxTokenBatch *batch);
-const NxToken *nx_token_batch_tokens(const NxTokenBatch *batch);
-size_t nx_token_batch_text_count(const NxTokenBatch *batch);
-const NxTokenSpan *nx_token_batch_spans(const NxTokenBatch *batch);
-void nx_token_batch_free(NxTokenBatch *batch);
+NX_API size_t nx_token_batch_token_count(const NxTokenBatch *batch);
+NX_API const NxToken *nx_token_batch_tokens(const NxTokenBatch *batch);
+NX_API size_t nx_token_batch_text_count(const NxTokenBatch *batch);
+NX_API const NxTokenSpan *nx_token_batch_spans(const NxTokenBatch *batch);
+NX_API void nx_token_batch_free(NxTokenBatch *batch);
 
 /* Text-only batch: every token's text in one NUL-separated UTF-8 buffer.
 
@@ -496,7 +504,7 @@ void nx_token_batch_free(NxTokenBatch *batch);
    can appear inside a field is not a separator. Spans index into the token sequence. */
 typedef struct NxTokenTextBatch NxTokenTextBatch;
 
-NxStatus nx_tokenize_batch_text_blob(
+NX_API NxStatus nx_tokenize_batch_text_blob(
     NxEngine *engine,
     const char *const *texts,
     const size_t *text_lens,
@@ -506,27 +514,27 @@ NxStatus nx_tokenize_batch_text_blob(
     NxTokenTextBatch **out_batch
 );
 
-size_t nx_token_text_blob_size(const NxTokenTextBatch *batch);
-const char *nx_token_text_blob(const NxTokenTextBatch *batch);
-size_t nx_token_text_blob_token_count(const NxTokenTextBatch *batch);
-size_t nx_token_text_blob_text_count(const NxTokenTextBatch *batch);
-const NxTokenSpan *nx_token_text_blob_spans(const NxTokenTextBatch *batch);
+NX_API size_t nx_token_text_blob_size(const NxTokenTextBatch *batch);
+NX_API const char *nx_token_text_blob(const NxTokenTextBatch *batch);
+NX_API size_t nx_token_text_blob_token_count(const NxTokenTextBatch *batch);
+NX_API size_t nx_token_text_blob_text_count(const NxTokenTextBatch *batch);
+NX_API const NxTokenSpan *nx_token_text_blob_spans(const NxTokenTextBatch *batch);
 
 /* Start offset of every token inside the blob, with one extra entry holding the blob length.
 
    A caller that wants token text without allocating a string per token reads these offsets and
    slices lazily - the same amount of work a C consumer does, which is what makes the call cost
    comparable across languages. */
-const uint32_t *nx_token_text_blob_offsets(const NxTokenTextBatch *batch);
+NX_API const uint32_t *nx_token_text_blob_offsets(const NxTokenTextBatch *batch);
 
-void nx_token_text_blob_free(NxTokenTextBatch *batch);
+NX_API void nx_token_text_blob_free(NxTokenTextBatch *batch);
 
 /* Same result, for inputs that already sit in one contiguous UTF-8 buffer.
 
    `text_offsets` holds `text_count + 1` byte offsets into `buffer`. A caller that concatenated
    its inputs (a file, a socket, a packed column) passes them without building an array of
    pointers, which is the part a foreign runtime pays per item. */
-NxStatus nx_tokenize_packed_text_blob(
+NX_API NxStatus nx_tokenize_packed_text_blob(
     NxEngine *engine,
     const char *buffer,
     size_t buffer_len,
@@ -541,12 +549,12 @@ NxStatus nx_tokenize_packed_text_blob(
    operation on the same engine. Text and NXDICT inputs are capped at 512 MiB;
    text lines are capped at 1 MiB. Validation is transactional: an error leaves
    the prior user dictionary unchanged. Successful loads append/overwrite words. */
-NxStatus nx_reload_user_dict(NxEngine *engine, const char *user_dict_path);
+NX_API NxStatus nx_reload_user_dict(NxEngine *engine, const char *user_dict_path);
 
 /* Add a non-empty UTF-8 word with a finite score at runtime. word_len must not
    exceed NX_MAX_INPUT_BYTES. Not safe to run concurrently with any operation
    on the same engine. word_id 0 lets core allocate an id. */
-NxStatus nx_add_word(
+NX_API NxStatus nx_add_word(
     NxEngine *engine,
     const char *word,
     size_t word_len,
@@ -557,7 +565,7 @@ NxStatus nx_add_word(
 
 /* Return a static error string. Callers must not free it. */
 /* Human-readable message for a status code, e.g. "invalid config". Static storage. */
-const char *nx_status_message(NxStatus status);
+NX_API const char *nx_status_message(NxStatus status);
 
 /* Why the last call **on this thread** failed, or "" when it did not.
 
@@ -565,7 +573,7 @@ const char *nx_status_message(NxStatus status);
    match, which pack file failed its hash, which plugin could not be loaded. It is
    thread-local like `errno`, so two threads sharing an engine never see each other's
    message. Read it immediately after the failing call. */
-const char *nx_last_error(void);
+NX_API const char *nx_last_error(void);
 
 #ifdef __cplusplus
 }

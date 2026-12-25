@@ -125,6 +125,8 @@ fn breaksBefore(cps: []const u32, index: usize) bool {
 
 /// Word boundary offsets of `cps`, including 0 and `cps.len`.
 pub fn boundaries(allocator: std.mem.Allocator, cps: []const u32) ![]usize {
+    if (@import("core_options").c11)
+        return @import("c11.zig").boundaries(allocator, cps, @import("c11").nx_c11_words);
     var out: std.ArrayListUnmanaged(usize) = .empty;
     errdefer out.deinit(allocator);
     try out.append(allocator, 0);

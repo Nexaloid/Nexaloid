@@ -16,6 +16,19 @@ const unicode = @import("../unicode/unicode.zig");
 const lookup = unicode.lookup;
 const grapheme = unicode.grapheme;
 const wordbreak = unicode.wordbreak;
+const native = @import("core_options").c11;
+const c = if (native) @import("c11") else struct {};
+
+comptime {
+    if (native) {
+        const bridge = @import("../unicode/c11.zig");
+        bridge.checkLayout(Cluster, c.NxC11Cluster);
+        bridge.checkLayout(Unit, c.NxC11Unit);
+        bridge.checkLayout(@import("../types.zig").NxChar, c.NxC11Char);
+        if (@backingInt(Kind.lexical) != c.NX_C11_LEXICAL or @backingInt(Kind.delimiter) != c.NX_C11_DELIMITER or
+            @backingInt(Kind.emoji) != c.NX_C11_EMOJI) @compileError("C11 unit kinds differ");
+    }
+}
 
 pub const Kind = enum(u8) {
     /// A run the lexicon may segment (`open`) or a finished word (`locked`).
@@ -26,7 +39,7 @@ pub const Kind = enum(u8) {
     emoji,
 };
 
-pub const Unit = struct {
+pub const Unit = extern struct {
     start_cluster: u32,
     end_cluster: u32,
     start_byte: u32,
@@ -50,7 +63,7 @@ pub const Slice = struct {
     offsets: []const u32,
 };
 
-pub const Cluster = struct {
+pub const Cluster = extern struct {
     start: u32,
     end: u32,
     start_byte: u32,
@@ -96,6 +109,11 @@ pub const Segments = struct {
 
     /// Map a codepoint span to cluster indices, or null when it cuts a cluster.
     pub fn span(self: *const Segments, cp_start: u32, cp_end: u32) ?SpanIndex {
+        if (native) {
+            var result: SpanIndex = undefined;
+            if (!c.nx_c11_cluster_span(self.cluster_of_cp.ptr, self.cluster_starts.ptr, self.cluster_ends.ptr, self.cluster_ends.len, cp_start, cp_end, &result.start, &result.end)) return null;
+            return result;
+        }
         if (cp_start >= cp_end) return null;
         if (cp_end >= self.cluster_ends.len) return null;
         if (!self.cluster_starts[cp_start]) return null;
@@ -116,6 +134,7 @@ pub const Segments = struct {
         if (start >= end or end > self.clusters.len) return false;
         const first = self.unitOf(start);
         const last = self.unitOf(end - 1);
+        if (native) return c.nx_c11_edge_allowed(@ptrCast(first), @ptrCast(last), start, end);
         if (first == last) {
             if (first.kind != .lexical) return false;
             if (!first.locked) return true;
@@ -131,13 +150,11 @@ pub const Segments = struct {
 pub fn segment(allocator: std.mem.Allocator, slice: Slice) !Segments {
     const clusters = try buildClusters(allocator, slice);
     errdefer allocator.free(clusters);
-    const units = try buildUnits(allocator, slice, clusters);
-    errdefer allocator.free(units);
 
     const cp_count = slice.cps.len;
     // Offsets are half-open, so the boundary arrays need one extra slot for the
     // position just past the last codepoint.
-    const slots = cp_count + 1;
+    const slots = try std.math.add(usize, cp_count, 1);
     const cluster_of_cp = try allocator.alloc(u32, slots);
     errdefer allocator.free(cluster_of_cp);
     const cluster_starts = try allocator.alloc(bool, slots);
@@ -147,14 +164,21 @@ pub fn segment(allocator: std.mem.Allocator, slice: Slice) !Segments {
     const unit_of_cluster = try allocator.alloc(u32, @max(clusters.len, 1));
     errdefer allocator.free(unit_of_cluster);
 
-    @memset(cluster_starts, false);
-    @memset(cluster_ends, false);
-    for (clusters, 0..) |cluster, index| {
-        var cp = cluster.start;
-        while (cp < cluster.end) : (cp += 1) cluster_of_cp[cp] = @intCast(index);
-        cluster_starts[cluster.start] = true;
-        cluster_ends[cluster.end] = true;
+    if (native) {
+        c.nx_c11_cluster_index(@ptrCast(clusters.ptr), clusters.len, cluster_of_cp.ptr, cluster_starts.ptr, cluster_ends.ptr);
+    } else {
+        @memset(cluster_starts, false);
+        @memset(cluster_ends, false);
+        for (clusters, 0..) |cluster, index| {
+            var cp = cluster.start;
+            while (cp < cluster.end) : (cp += 1) cluster_of_cp[cp] = @intCast(index);
+            cluster_starts[cluster.start] = true;
+            cluster_ends[cluster.end] = true;
+        }
+        cluster_of_cp[cp_count] = @intCast(clusters.len);
     }
+    const units = try buildUnits(allocator, slice, clusters, cluster_of_cp);
+    errdefer allocator.free(units);
     for (units, 0..) |unit, index| {
         var cluster = unit.start_cluster;
         while (cluster < unit.end_cluster) : (cluster += 1) unit_of_cluster[cluster] = @intCast(index);
@@ -174,6 +198,12 @@ fn buildClusters(allocator: std.mem.Allocator, slice: Slice) ![]Cluster {
     var clusters: std.ArrayListUnmanaged(Cluster) = .empty;
     errdefer clusters.deinit(allocator);
 
+    if (native) {
+        if (slice.cps.len > std.math.maxInt(u32) or slice.offsets.len <= slice.cps.len) return error.InvalidInput;
+        try clusters.ensureTotalCapacityPrecise(allocator, slice.cps.len);
+        clusters.items.len = c.nx_c11_clusters(slice.cps.ptr, slice.offsets.ptr, slice.cps.len, @ptrCast(clusters.items.ptr));
+        return clusters.toOwnedSlice(allocator);
+    }
     var iterator = grapheme.Iterator.init(slice.cps);
     while (iterator.next()) |range| {
         const base = slice.cps[range.start];
@@ -205,21 +235,20 @@ fn buildClusters(allocator: std.mem.Allocator, slice: Slice) ![]Cluster {
     return clusters.toOwnedSlice(allocator);
 }
 
-fn buildUnits(allocator: std.mem.Allocator, slice: Slice, clusters: []const Cluster) ![]Unit {
+fn buildUnits(allocator: std.mem.Allocator, slice: Slice, clusters: []const Cluster, cluster_of_cp: []const u32) ![]Unit {
     // Word boundaries are computed over codepoints; map them onto cluster indices.
     const cutting = unicode.wordbreak.boundaries(allocator, slice.cps) catch |err| return err;
     defer allocator.free(cutting);
 
-    var cluster_of_cp = try allocator.alloc(u32, slice.cps.len + 1);
-    defer allocator.free(cluster_of_cp);
-    for (clusters, 0..) |cluster, index| {
-        var cp = cluster.start;
-        while (cp < cluster.end) : (cp += 1) cluster_of_cp[cp] = @intCast(index);
-    }
-    cluster_of_cp[slice.cps.len] = @intCast(clusters.len);
-
     var units: std.ArrayListUnmanaged(Unit) = .empty;
     errdefer units.deinit(allocator);
+    if (native) {
+        try units.ensureTotalCapacityPrecise(allocator, cutting.len - 1);
+        const count = c.nx_c11_units(@ptrCast(clusters.ptr), clusters.len, cutting.ptr, cutting.len, cluster_of_cp.ptr, @ptrCast(units.items.ptr));
+        if (count == std.math.maxInt(usize)) return error.InvalidInput;
+        units.items.len = count;
+        return units.toOwnedSlice(allocator);
+    }
 
     var previous_cluster: u32 = 0;
     var i: usize = 1;

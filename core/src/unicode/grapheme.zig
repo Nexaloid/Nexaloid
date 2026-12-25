@@ -33,6 +33,10 @@ pub const Iterator = struct {
     pub fn next(self: *Iterator) ?Cluster {
         if (self.pos >= self.cps.len) return null;
         const start = self.pos;
+        if (@import("core_options").c11) {
+            self.pos = @import("c11").nx_c11_next_cluster(self.cps.ptr, self.cps.len, start);
+            return .{ .start = start, .end = self.pos };
+        }
         // Each codepoint is consumed exactly once: the cluster head here, the rest
         // below as long as no boundary intervenes.
         self.consume(self.cps[start]);

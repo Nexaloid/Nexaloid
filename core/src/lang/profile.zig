@@ -136,6 +136,7 @@ pub const Profile = struct {
         allocator: std.mem.Allocator,
         codepoints: []const u32,
     ) ![]u32 {
+        if (@import("core_options").c11) return @import("../unicode/c11.zig").key(allocator, codepoints, self.fold);
         var folded: std.ArrayListUnmanaged(u32) = .empty;
         defer folded.deinit(allocator);
 
@@ -174,6 +175,11 @@ pub const Profile = struct {
     /// back onto the user's text, so offsets stay exact even when folding expands
     /// (`脽` -> `ss`) or deletes (`strip_marks`).
     pub fn foldText(self: *const Profile, allocator: std.mem.Allocator, codepoints: []const u32) !Folded {
+        if (@import("core_options").c11) return @import("../unicode/c11.zig").foldText(allocator, codepoints, self.fold);
+        return self.foldTextZig(allocator, codepoints);
+    }
+
+    fn foldTextZig(self: *const Profile, allocator: std.mem.Allocator, codepoints: []const u32) !Folded {
         var cps: std.ArrayListUnmanaged(u32) = .empty;
         errdefer cps.deinit(allocator);
         var origin_start: std.ArrayListUnmanaged(u32) = .empty;
@@ -407,6 +413,13 @@ pub const Folded = struct {
     /// Map a folded span back to source codepoints, or null when the span does not
     /// align with a fold group boundary.
     pub fn sourceSpan(self: *const Folded, start: u32, end: u32) ?struct { start: u32, end: u32 } {
+        if (@import("core_options").c11) {
+            const bridge = @import("../unicode/c11.zig");
+            var left: u32 = undefined;
+            var right: u32 = undefined;
+            if (!@import("c11").nx_c11_source_span(&bridge.origins(self), self.codepoints.len, start, end, &left, &right)) return null;
+            return .{ .start = left, .end = right };
+        }
         if (start >= end or end > self.codepoints.len) return null;
         if (!self.group_starts[start] or !self.group_ends[end - 1]) return null;
         return .{ .start = self.origin_start[start], .end = self.origin_end[end - 1] };
@@ -911,6 +924,47 @@ test "Turkic folding maps the dotted and dotless i the way Turkish does" {
     const word = try turkic.matchKey(allocator, &.{ 'I', 'S', 'T', 'A', 'N', 'B', 'U', 'L' });
     defer allocator.free(word);
     try std.testing.expectEqualSlices(u32, &.{ 0x0131, 's', 't', 'a', 'n', 'b', 'u', 'l' }, word);
+}
+
+test "C11 tracks expansion, composition and mark stripping across all fold options" {
+    if (!@import("core_options").c11) return error.SkipZigTest;
+    const allocator = std.testing.allocator;
+    var profile = find("en").?.*;
+    const samples = [_][]const u32{
+        &.{},
+        &.{ 0x0301, 0x0308 },
+        &.{ 0xfdfa, 0xfb03, 0xdf },
+        &.{ 'I', 0x0130, 'I', 0x0307, 0x0a, 0x0301 },
+        &.{ 'E', 0x0301, 0xff21, 0x212b, 0x1100, 0x1161, 0x11ab },
+        &.{ 0x1f469, 0x200d, 0x1f4bb, 0x0915, 0x094d, 0x0937 },
+    };
+    for ([_]Fold.Form{ .none, .nfc, .nfkc }) |form| {
+        for (0..8) |bits| {
+            profile.fold = .{
+                .form = form,
+                .case_fold = bits & 1 != 0,
+                .turkic_case = bits & 2 != 0,
+                .strip_marks = bits & 4 != 0,
+            };
+            for (samples) |sample| {
+                errdefer std.debug.print("fold={any} input={any}\n", .{ profile.fold, sample });
+                var reference = try profile.foldTextZig(allocator, sample);
+                defer reference.deinit(allocator);
+                var actual = try profile.foldText(allocator, sample);
+                defer actual.deinit(allocator);
+                try std.testing.expectEqualDeep(reference, actual);
+                for (0..reference.codepoints.len) |i| {
+                    for (i + 1..reference.codepoints.len + 1) |j| {
+                        const span = actual.sourceSpan(@intCast(i), @intCast(j));
+                        if (reference.group_starts[i] and reference.group_ends[j - 1]) {
+                            try std.testing.expectEqual(reference.origin_start[i], span.?.start);
+                            try std.testing.expectEqual(reference.origin_end[j - 1], span.?.end);
+                        } else try std.testing.expect(span == null);
+                    }
+                }
+            }
+        }
+    }
 }
 
 test "match keys fold width, case, and compatibility forms" {

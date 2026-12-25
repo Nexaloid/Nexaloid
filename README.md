@@ -2,7 +2,7 @@
 
 [English](README.md) | [中文](README.zh-CN.md)
 
-Nexaloid is a Chinese tokenizer runtime. The core is implemented in Zig, exposes a stable C ABI, and ships bindings for Python, Node.js, C++, Zig, Go, and Rust.
+Nexaloid is a Chinese tokenizer runtime. The core is implemented in C11, exposes a stable C ABI, and ships bindings for Python, Node.js, C++, Zig, Go, and Rust.
 
 It is designed for workloads that need correctness, throughput, and cross-language consistency, such as search engines, RAG pipelines, e-commerce catalogs, and text analytics.
 
@@ -342,7 +342,7 @@ tokenizer = Tokenizer(rule_config={
 
 ## Custom Rules
 
-Custom rules are defined as JSON, parsed by the Zig core, and behave consistently across all language bindings.
+Custom rules are defined as JSON, parsed by the C11 core, and behave consistently across all language bindings.
 
 ### Supported Rule Kinds
 
@@ -432,19 +432,18 @@ UTF-8 text
   -> Token Stream (filtering, offset preservation)
 ```
 
-The core is a single Zig library, `libnexaloid`. All language bindings call the C ABI and do not reimplement tokenization logic. Runtime plugins currently support only CandidateProvider; the other hook kinds are reserved ABI surface.
+All bindings use the C ABI of `libnexaloid`. The default native library, HMM and entity BMES providers, and [browser module](core/c11/wasm/README.md) use C11. The Zig implementation remains available for comparison.
 
-### Core Source Files
+### Core source files
 
-| File | Responsibility |
-|------|----------------|
-| `core/src/matcher/rule_matcher.zig` | Rule matcher facade and built-in/custom rule orchestration |
-| `core/src/matcher/rule_config.zig` | Rule IDs, default scores, enabled masks |
-| `core/src/matcher/builtin_rules.zig` | Built-in structured rules for URL, email, IPv6, and similar tokens |
-| `core/src/matcher/custom_rules.zig` | Custom rule facade |
-| `core/src/matcher/custom_rule_types.zig` | Shared custom-rule structures and limits |
-| `core/src/matcher/custom_rule_parser.zig` | Custom-rule JSON parsing |
-| `core/src/matcher/custom_rule_matcher.zig` | Custom-rule runtime matching |
+| File under `core/c11/` | Responsibility |
+|---|---|
+| `runtime.c`, `batch.c` | Engine lifetime, diagnostics, locks and batch output |
+| `utf8.c`, `unicode.c`, `breaks.c`, `segment.c` | Unicode processing, original offsets and segmentation units |
+| `dict.c`, `profile.c`, `pack.c` | Dictionaries, language profiles and language packs |
+| `rules.c`, `tokenize.c` | Rules, candidates, constraints and unknown words |
+| `lattice.c`, `output.c` | Viterbi decoding and the four output modes |
+| `plugin.c`, `bundle.c`, `providers/` | Plugin hooks, domain bundles and model providers |
 
 ---
 
@@ -594,7 +593,7 @@ instead of hardcoding a per-plugin schema. `tools/describe_plugins.py` prints th
 
 ### Entity BMES Plugin
 
-`tools/entity_bmes_plugin.zig` is a model-backed CandidateProvider for entity nouns. It memory-maps a `.nxbmes` artifact produced by the separate `NexaloidBMES` project and runs an O/B/M/E/S averaged-perceptron decoder with hashed character, character-class, and gazetteer features. It remains opt-in and can propose entities that are absent from the base dictionary.
+`core/c11/providers/entity.c` is a model-backed CandidateProvider for entity nouns. It memory-maps a `.nxbmes` artifact produced by the separate `NexaloidBMES` project and runs an O/B/M/E/S averaged-perceptron decoder with hashed character, character-class, and gazetteer features. It remains opt-in and can propose entities that are absent from the base dictionary.
 
 Source checkouts can build and stage the native plugin after building the core library:
 
@@ -691,7 +690,7 @@ Every token contains these fields:
 
 ### Part-of-Speech Tags
 
-Dictionary entries carry a jieba-style tag from the TSV third column (or the NXDICT2 POS section). The core keeps a stable ID table in `core/src/pos_tags.zig`: `0` is unknown, then `a, ad, ag, an, b, c, d, df, dg, e, f, g, h, i, j, k, l, m, mg, mq, n, ng, nr, nrfg, nrt, ns, nt, nz, nx, o, p, q, r, rg, rr, rz, s, t, tg, u, ud, ug, uj, ul, uv, uz, v, vd, vg, vi, vn, vq, w, x, y, z, zg`. IDs are append-only.
+Dictionary entries carry a jieba-style tag from the TSV third column (or the NXDICT2 POS section). The core keeps a stable ID table in `core/c11/runtime.c`: `0` is unknown, then `a, ad, ag, an, b, c, d, df, dg, e, f, g, h, i, j, k, l, m, mg, mq, n, ng, nr, nrfg, nrt, ns, nt, nz, nx, o, p, q, r, rg, rr, rz, s, t, tg, u, ud, ug, uj, ul, uv, uz, v, vd, vg, vi, vn, vq, w, x, y, z, zg`. IDs are append-only.
 
 `const char *nx_pos_tag_name(uint16_t pos_id)` returns a static tag name, or `NULL` for `0`/out-of-range. Python exposes `token.pos`, Rust `token.pos()`, Go `token.Pos`, Node.js `token.pos`, and Zig `token.posName()`; C/C++ call the ABI directly. A runtime `add_word(word, freq, tag)` still warns because the `nx_add_word` ABI has no tag parameter; ship tagged words through a TSV/NXDICT dictionary instead.
 
@@ -737,7 +736,7 @@ python tools/validate_overlay.py data/dict/overlay.tsv
 > Normal users do not need this step. It is used to import reviewed candidate entries from the external `NexaloidData` repository.
 
 ```powershell
-python tools/import_nexaloid_data.py --data-root F:\Code\03_OpenCode\NexaloidData
+python tools/import_nexaloid_data.py --data-root ../NexaloidData
 python tools/validate_overlay.py data/dict/generated/overlay.generated.tsv
 ```
 
@@ -745,10 +744,16 @@ python tools/validate_overlay.py data/dict/generated/overlay.generated.tsv
 
 ## Development
 
+A C11 compiler and CMake build the native libraries and both providers. These commands use PowerShell on Windows with Ninja. See the [build guide](core/c11/README.md) for cross-compilation and comparison with Zig.
+
 ```powershell
 cd core
-zig build          # Build the shared library
-zig build test     # Run core tests
+$build = ".work/native-$PID"
+cmake -S . -B $build -G Ninja -DCMAKE_BUILD_TYPE=Release
+cmake --build $build
+ctest --test-dir $build --output-on-failure
+cmake --install $build --prefix "$build/install"
+$env:NEXALOID_LIB = (Resolve-Path "$build/install/bin/nexaloid.dll").Path
 cd ..
 
 # Python regression tests
@@ -757,8 +762,6 @@ python tools\badcase_runner.py
 python tools\validate_overlay.py
 python tools\benchmark.py
 
-# Windows: Go tests need the native DLL on PATH
-$env:PATH = "$PWD\core\zig-out\bin;$env:PATH"
 cd bindings\go
 go test ./nexaloid
 ```

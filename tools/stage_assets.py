@@ -7,15 +7,15 @@ import subprocess
 import sys
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from zig_build import build_plugins, plugin_file
+from zig_build import build_plugins, plugin_file, stage_notices
 
 from platform_tag import platform_tag
 
 
 ROOT = Path(__file__).resolve().parents[1]
 PLUGIN_SOURCES = {
-    "hmm_lattice": ROOT / "tools" / "hmm_lattice_plugin.zig",
-    "entity_bmes": ROOT / "tools" / "entity_bmes_plugin.zig",
+    "hmm_lattice": ROOT / "core/c11/providers/hmm.c",
+    "entity_bmes": ROOT / "core/c11/providers/entity.c",
 }
 
 
@@ -137,14 +137,17 @@ def plugin_libs(target_platform: str | None = None) -> list[Path]:
 
 
 def source_digest(source: Path) -> str:
-    """Content hash of a plugin source.
+    """Invalidate cached providers when any shared dependency changes."""
+    core = ROOT / "core"
+    inputs = [source, core / "build.zig", source.parent / "common.c", source.parent / "common.h"]
+    for folder in (source.parent / "vendor", core / "c11/vendor", core / "include"):
+        inputs.extend(sorted(p for p in folder.rglob("*") if p.suffix in (".h", ".c")))
+    digest = hashlib.sha256()
+    for path in inputs:
+        digest.update(path.relative_to(core).as_posix().encode())
+        digest.update(hashlib.sha256(path.read_bytes()).digest())
+    return digest.hexdigest()
 
-    mtime is not a safe signal here: syncing the plugin source from NexaloidHMM/NexaloidBMES
-    with a copy that preserves timestamps leaves the source looking older than the packaged
-    binary, so a stale plugin silently ships. That actually happened while adding v3 support —
-    the packaged provider could not load the new artifact while every other gate stayed green.
-    """
-    return hashlib.sha256(source.read_bytes()).hexdigest()
 
 
 def ensure_plugin_libs(
@@ -194,6 +197,7 @@ def stage_python_data() -> None:
 
 def stage_python(include_data: bool = True) -> None:
     pkg = ROOT / "bindings/python/src/nexaloid"
+    stage_notices(pkg)
     if include_data:
         # Local development keeps data inside the package so a plain source checkout works.
         copy_dict(pkg / "data/dict")
@@ -245,12 +249,14 @@ def stage_rust(
         target_platform, zig_target
     )
     for native in native_dirs:
+        stage_notices(native)
         for src in runtime_libs:
             copy_file(src, native / src.name)
 
 
 def stage_rust_platform_crate(target_platform: str, zig_target: str | None = None) -> None:
     native = ROOT / "bindings" / "rust" / f"nexaloid-sys-{target_platform}" / "native"
+    stage_notices(native)
     for src in rust_core_libs(target_platform):
         copy_file(src, native / src.name)
     for src in ensure_plugin_libs(target_platform, zig_target):
@@ -259,6 +265,7 @@ def stage_rust_platform_crate(target_platform: str, zig_target: str | None = Non
 
 def stage_node(include_addon: bool) -> None:
     pkg = ROOT / "bindings/node"
+    stage_notices(pkg)
     copy_dict(pkg / "data/dict")
     copy_hmm(pkg / "data/hmm")
     copy_entity(pkg / "data/entity")

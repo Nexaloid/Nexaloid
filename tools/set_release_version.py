@@ -86,15 +86,20 @@ def is_calver(version: str) -> bool:
 
 def current_runtime_version() -> str:
     match = re.search(
-        r'const runtime_version = "([^"]+)";',
-        (ROOT / "core" / "src" / "nexaloid_ffi.zig").read_text(encoding="utf-8"),
+        r'#define NX_RUNTIME_VERSION "([^"]+)"',
+        (ROOT / "core" / "c11" / "version.h").read_text(encoding="utf-8"),
     )
     if not match:
-        raise SystemExit("core/src/nexaloid_ffi.zig: runtime_version declaration not found")
+        raise SystemExit("core/c11/version.h: NX_RUNTIME_VERSION declaration not found")
     return match.group(1)
 
 
 def set_core(version: str, runtime_version: str) -> None:
+    replace(
+        "core/c11/version.h",
+        r'#define NX_RUNTIME_VERSION "[^"]+"',
+        f'#define NX_RUNTIME_VERSION "{runtime_version}"',
+    )
     replace(
         "core/src/nexaloid_ffi.zig",
         r'const runtime_version = "[^"]+";',

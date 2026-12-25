@@ -15,6 +15,18 @@ pub const Decoded = struct {
 
 /// Decode one codepoint, advancing `index` past it.
 pub fn nextCodepoint(text: []const u8, index: *usize) DecodeError!Decoded {
+    if (@import("core_options").c11) {
+        const bytes = text[index.*..];
+        var scalar: u32 = undefined;
+        const width = @import("c11").nx_c11_utf8(bytes.ptr, bytes.len, &scalar);
+        if (width == 0) return DecodeError.InvalidUtf8;
+        index.* += width;
+        return .{ .codepoint = scalar, .width = width };
+    }
+    return nextZig(text, index);
+}
+
+fn nextZig(text: []const u8, index: *usize) DecodeError!Decoded {
     const b0 = text[index.*];
 
     if (b0 < 0x80) {
@@ -86,6 +98,31 @@ pub fn encode(allocator: std.mem.Allocator, codepoints: []const u32) error{OutOf
         try out.appendSlice(allocator, buffer[0..length]);
     }
     return out.toOwnedSlice(allocator);
+}
+
+test "C11 UTF-8 accepts every Unicode scalar and matches Zig on malformed input" {
+    if (!@import("core_options").c11) return;
+    var buffer: [4]u8 = undefined;
+    for (0..0x110000) |scalar| {
+        if (scalar >= 0xd800 and scalar <= 0xdfff) continue;
+        const width = try std.unicode.utf8Encode(@intCast(scalar), &buffer);
+        var index: usize = 0;
+        const decoded = try nextCodepoint(buffer[0..width], &index);
+        try std.testing.expectEqual(scalar, decoded.codepoint);
+        try std.testing.expectEqual(width, index);
+    }
+    var prng = std.Random.DefaultPrng.init(0x7574_6638);
+    const random = prng.random();
+    for (0..10000) |_| {
+        random.bytes(&buffer);
+        const bytes = buffer[0 .. 1 + random.uintLessThan(usize, 4)];
+        var a: usize = 0;
+        var b: usize = 0;
+        const expected = nextZig(bytes, &a);
+        const actual = nextCodepoint(bytes, &b);
+        try std.testing.expectEqualDeep(expected, actual);
+        try std.testing.expectEqual(a, b);
+    }
 }
 
 test "round trip through codepoints" {

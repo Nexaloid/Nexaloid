@@ -54,7 +54,7 @@ jobs:
         uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
         with:
           python-version: "3.11"
-      - name: Test Zig core
+      - name: Test reference implementation and C11 components
         run: zig build test
         working-directory: core
       - name: Build native library
@@ -64,6 +64,18 @@ jobs:
         # The compiled dictionary is 78 MB and derived, so it is not in source control; the
         # checks that pass its path explicitly need it built first.
         run: python tools/nxdict_builder.py data/dict/nexaloid.tsv data/dict/nexaloid.nxdict
+      - name: Test the C11 shared and static libraries
+        run: |
+          build=".work/cmake-$$"
+          cmake -S core -B "$build" -DCMAKE_BUILD_TYPE=Release
+          cmake --build "$build" --parallel 4
+          ctest --test-dir "$build" --output-on-failure
+          export NEXALOID_LIB="$PWD/$build/c11/libnexaloid.so"
+          python tools/check_abi_surface.py --library "$build/c11/libnexaloid.so"
+          python tools/check_abi_surface.py --library core/zig-out/lib/libnexaloid.so
+          python tools/check_domain_bundle.py --provider "$build/c11/providers/nexaloid_plugin_entity_bmes.so"
+          python tools/check_abi_buffer_lengths.py
+          python tools/check_c11_parity.py
       - name: Run regression checks
         run: python tools/regression_checks.py
       - name: Run plugin integration checks

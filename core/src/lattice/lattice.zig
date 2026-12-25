@@ -128,10 +128,24 @@ pub const Lattice = struct {
     /// before any iteration (`edgesFrom`, plugin same-span checks) or decoding.
     pub fn rebuildBuckets(self: *Lattice) !void {
         const positions: usize = self.char_len;
-        const offsets_len = positions + 1;
+        const offsets_len = try std.math.add(usize, positions, 1);
         if (self.bucket_offsets.len != offsets_len) {
-            if (self.bucket_offsets.len != 0) self.allocator.free(self.bucket_offsets);
-            self.bucket_offsets = try self.allocator.alloc(u32, offsets_len);
+            const replacement = try self.allocator.alloc(u32, offsets_len);
+            self.allocator.free(self.bucket_offsets);
+            self.bucket_offsets = replacement;
+        }
+        if (self.bucket_edges.len != self.edges.items.len) {
+            const replacement = try self.allocator.alloc(types.NxEdge, self.edges.items.len);
+            self.allocator.free(self.bucket_edges);
+            self.bucket_edges = replacement;
+        }
+        if (@import("core_options").c11) {
+            const c = @import("c11");
+            const count = std.math.cast(u32, self.edges.items.len) orelse return error.OutOfMemory;
+            if (c.nx_c11_index(self.char_len, count, @ptrCast(self.edges.items.ptr), self.bucket_offsets.ptr, @ptrCast(self.bucket_edges.ptr)) != c.NX_C11_OK)
+                return error.InvalidEdge;
+            self.dirty = false;
+            return;
         }
         @memset(self.bucket_offsets, 0);
         for (self.edges.items) |edge| self.bucket_offsets[edge.start_char + 1] += 1;
@@ -140,10 +154,6 @@ pub const Lattice = struct {
             self.bucket_offsets[index] += self.bucket_offsets[index - 1];
         }
 
-        if (self.bucket_edges.len != self.edges.items.len) {
-            if (self.bucket_edges.len != 0) self.allocator.free(self.bucket_edges);
-            self.bucket_edges = try self.allocator.alloc(types.NxEdge, self.edges.items.len);
-        }
         self.dirty = false;
         if (self.edges.items.len == 0) return;
 

@@ -2,7 +2,7 @@
 
 [English](README.md) | [中文](README.zh-CN.md)
 
-Nexaloid 是一个中文分词运行时。核心用 Zig 实现，提供稳定的 C ABI，并带有 Python、Node.js、C++、Zig、Go 和 Rust 绑定。
+Nexaloid 是一个中文分词运行时。核心用 C11 实现，提供稳定的 C ABI，并带有 Python、Node.js、C++、Zig、Go 和 Rust 绑定。
 
 面向需要正确性、吞吐和跨语言一致性的场景，例如搜索引擎、RAG 管道、电商商品库和文本分析。
 
@@ -306,7 +306,7 @@ tokenizer = Tokenizer(rule_config={
 
 ## 自定义规则
 
-自定义规则以 JSON 定义，由 Zig 核心解析，所有语言绑定行为一致。
+自定义规则以 JSON 定义，由 C11 核心解析，所有语言绑定行为一致。
 
 ### 支持的规则类型
 
@@ -396,19 +396,18 @@ UTF-8 text
   → Token Stream（过滤、偏移保持）
 ```
 
-核心为单个 Zig 库 `libnexaloid`。所有语言绑定均通过 C ABI 调用，不重新实现分词逻辑。运行时插件目前仅支持 CandidateProvider；其余 hook 类型为 ABI 预留。
+各语言绑定通过 `libnexaloid` 的 C ABI 调用分词器。默认原生库、HMM 和实体 BMES 插件以及[浏览器模块](core/c11/wasm/README.md)均使用 C11。保留 Zig 实现用于对照。
 
-### 核心源码文件
+### 核心源文件
 
-| 文件 | 职责 |
-|------|------|
-| `core/src/matcher/rule_matcher.zig` | 规则匹配 facade，及内置/自定义规则编排 |
-| `core/src/matcher/rule_config.zig` | 规则 ID、默认分数、启用掩码 |
-| `core/src/matcher/builtin_rules.zig` | 内置结构化规则（URL、email、IPv6 等） |
-| `core/src/matcher/custom_rules.zig` | 自定义规则 facade |
-| `core/src/matcher/custom_rule_types.zig` | 自定义规则共享结构与限制 |
-| `core/src/matcher/custom_rule_parser.zig` | 自定义规则 JSON 解析 |
-| `core/src/matcher/custom_rule_matcher.zig` | 自定义规则运行时匹配 |
+| `core/c11/` 下的文件 | 职责 |
+|---|---|
+| `runtime.c`、`batch.c` | 引擎生命周期、诊断、锁和批处理输出 |
+| `utf8.c`、`unicode.c`、`breaks.c`、`segment.c` | Unicode 处理、原文偏移与分段 |
+| `dict.c`、`profile.c`、`pack.c` | 词典、语言配置与语言包 |
+| `rules.c`、`tokenize.c` | 规则、候选生成、约束与未登录词处理 |
+| `lattice.c`、`output.c` | Viterbi 解码与四种输出模式 |
+| `plugin.c`、`bundle.c`、`providers/` | 插件钩子、领域包与模型插件 |
 
 ---
 
@@ -513,7 +512,7 @@ Python 与 Node 绑定会代为生成该配置（`hmm_plugin_config()` / `hmmPlu
 
 ### 实体 BMES 插件
 
-`tools/entity_bmes_plugin.zig` 是面向实体名词的模型型 CandidateProvider。它通过 mmap 加载独立 `NexaloidBMES` 项目产出的 `.nxbmes` artifact，使用带字符、字符类别和 gazetteer 哈希特征的 O/B/M/E/S 平均感知机解码器，可以提出基础词典中不存在的实体候选，默认仍为显式启用。
+`core/c11/providers/entity.c` 是面向实体名词的模型型 CandidateProvider。它通过 mmap 加载独立 `NexaloidBMES` 项目产出的 `.nxbmes` artifact，使用带字符、字符类别和 gazetteer 哈希特征的 O/B/M/E/S 平均感知机解码器，可以提出基础词典中不存在的实体候选，默认仍为显式启用。
 
 源码仓库在核心库构建完成后，可用下面的命令构建并暂存原生插件：
 
@@ -610,7 +609,7 @@ NxStatus  nx_load_plugin(NxEngine *engine, const char *plugin_path,
 
 ### 词性标注
 
-词典词条从 TSV 第三列（或 NXDICT2 的词性区）携带 jieba 风格 tag。核心在 `core/src/pos_tags.zig` 维护稳定 ID 表：`0` 为未知，随后为 `a, ad, ag, an, b, c, d, df, dg, e, f, g, h, i, j, k, l, m, mg, mq, n, ng, nr, nrfg, nrt, ns, nt, nz, nx, o, p, q, r, rg, rr, rz, s, t, tg, u, ud, ug, uj, ul, uv, uz, v, vd, vg, vi, vn, vq, w, x, y, z, zg`，只允许追加。
+词典词条从 TSV 第三列（或 NXDICT2 的词性区）携带 jieba 风格 tag。核心在 `core/c11/runtime.c` 维护稳定 ID 表：`0` 为未知，随后为 `a, ad, ag, an, b, c, d, df, dg, e, f, g, h, i, j, k, l, m, mg, mq, n, ng, nr, nrfg, nrt, ns, nt, nz, nx, o, p, q, r, rg, rr, rz, s, t, tg, u, ud, ug, uj, ul, uv, uz, v, vd, vg, vi, vn, vq, w, x, y, z, zg`，只允许追加。
 
 `nx_pos_tag_name(uint16_t pos_id)` 返回静态 tag 名，`0` 或越界返回 `NULL`。Python 暴露 `token.pos`，Rust 为 `token.pos()`，Go 为 `token.Pos`，Node.js 为 `token.pos`，Zig 为 `token.posName()`；C/C++ 直接调用 ABI。运行时 `add_word(word, freq, tag)` 仍会警告，因为 `nx_add_word` ABI 没有 tag 参数；带词性词条请通过 TSV/NXDICT 词典提供。
 
@@ -645,7 +644,7 @@ python tools/validate_overlay.py data/dict/overlay.tsv
 > 普通用户无需关心此步骤。以下用于从外部 `NexaloidData` 仓库导入已审查的候选词条。
 
 ```powershell
-python tools/import_nexaloid_data.py --data-root F:\Code\03_OpenCode\NexaloidData
+python tools/import_nexaloid_data.py --data-root ../NexaloidData
 python tools/validate_overlay.py data/dict/generated/overlay.generated.tsv
 ```
 
@@ -653,10 +652,16 @@ python tools/validate_overlay.py data/dict/generated/overlay.generated.tsv
 
 ## 开发
 
+使用 C11 编译器和 CMake 即可构建原生库和两个模型插件。下列命令适用于 Windows PowerShell 和 Ninja。交叉编译、Zig 对照与一致性检查见[构建指南](core/c11/README.md)。
+
 ```powershell
 cd core
-zig build          # 编译共享库
-zig build test     # 运行核心测试
+$build = ".work/native-$PID"
+cmake -S . -B $build -G Ninja -DCMAKE_BUILD_TYPE=Release
+cmake --build $build
+ctest --test-dir $build --output-on-failure
+cmake --install $build --prefix "$build/install"
+$env:NEXALOID_LIB = (Resolve-Path "$build/install/bin/nexaloid.dll").Path
 cd ..
 
 # Python 回归测试
@@ -665,8 +670,6 @@ python tools\badcase_runner.py
 python tools\validate_overlay.py
 python tools\benchmark.py
 
-# Windows: Go 测试需将 native DLL 加入 PATH
-$env:PATH = "$PWD\core\zig-out\bin;$env:PATH"
 cd bindings\go
 go test ./nexaloid
 ```

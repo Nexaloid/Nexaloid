@@ -1,9 +1,4 @@
-"""Build the core and provider plugins through Zig's build system.
-
-Zig 0.17 removed `@cImport`, so the core and the providers cannot be compiled with a bare
-`zig build-lib <source>`: they import a translated C module that only `build.zig` creates.
-Every packaging tool goes through these helpers instead.
-"""
+"""Build C11 libraries and model providers with the Zig cross toolchain."""
 
 from __future__ import annotations
 
@@ -56,3 +51,13 @@ def target_suffix(target: str | None) -> str:
 def plugin_file(prefix: Path, stem: str, *, target: str | None = None) -> Path:
     directory = prefix / ("bin" if target_is_windows(target) else "lib")
     return directory / f"{stem}{target_suffix(target)}"
+
+
+def stage_notices(directory: Path) -> None:
+    """Ship redistributed library and Unicode notices with the native code."""
+    directory.mkdir(parents=True, exist_ok=True)
+    texts = []
+    for name, path in (("Unicode", "UNICODE-LICENSE.txt"), ("yyjson", "vendor/yyjson/LICENSE"),
+                       ("miniz", "providers/vendor/miniz/LICENSE")):
+        texts.append(name + "\n\n" + (CORE / "c11" / path).read_text(encoding="utf-8").strip())
+    (directory / "NATIVE-NOTICES.txt").write_bytes(("\n\n".join(texts) + "\n").encode("utf-8"))

@@ -55,6 +55,8 @@ fn computeSb8Spans(allocator: std.mem.Allocator, props: []const SentenceBreak) !
 
 /// Break positions for a codepoint sequence: starts with 0 and ends with `cps.len`.
 pub fn boundaries(allocator: std.mem.Allocator, cps: []const u32) ![]usize {
+    if (@import("core_options").c11)
+        return @import("c11.zig").boundaries(allocator, cps, @import("c11").nx_c11_sentences);
     var out: std.ArrayListUnmanaged(usize) = .empty;
     errdefer out.deinit(allocator);
     try out.append(allocator, 0);

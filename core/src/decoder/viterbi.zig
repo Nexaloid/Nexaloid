@@ -34,6 +34,7 @@ pub fn decodeWith(
     // The caller may have added edges since the last index build; decoding is the
     // last step, so making it self-sufficient removes an ordering trap.
     try lattice.ensureIndex();
+    if (@import("core_options").c11) return @import("c11.zig").decode(allocator, lattice, transition);
     // Without a transition cost the model is unigram, and the classic one-pass
     // dynamic program is both simpler and faster: no edge indexes are needed.
     if (transition.function == null) return decodeUnigram(allocator, lattice);
@@ -221,6 +222,65 @@ fn buildIndex(
         cursor[position] += 1;
     }
     return .{ .offsets = offsets, .indices = indices };
+}
+
+test "C11 preserves Zig paths across shuffled, tied and disconnected lattices" {
+    if (!@import("core_options").c11) return;
+    const allocator = std.testing.allocator;
+    var prng = std.Random.DefaultPrng.init(0x7365_676d);
+    const random = prng.random();
+    const cost = struct {
+        fn apply(_: ?*anyopaque, left: *const types.NxEdge, right: *const types.NxEdge) f32 {
+            return if (left.pos_id == right.pos_id) 0.5 else -0.25;
+        }
+    }.apply;
+    for (0..1000) |iteration| {
+        const n = random.uintLessThan(u32, 16) + 1;
+        var lattice = lattice_mod.Lattice.init(allocator, n);
+        defer lattice.deinit();
+        const count = random.uintLessThan(u32, 48);
+        for (0..count) |i| {
+            const start = random.uintLessThan(u32, n);
+            const end = start + 1 + random.uintLessThan(u32, n - start);
+            try lattice.addEdge(.{
+                .start_char = start,
+                .end_char = end,
+                .start_byte = 3 * start,
+                .end_byte = 3 * end,
+                .word_id = @intCast(i),
+                .score = @as(f32, @floatFromInt(random.uintLessThan(u32, 5))) - 2,
+                .pos_id = random.uintLessThan(u16, 4),
+                .source = .base_dict,
+            });
+        }
+        try lattice.ensureIndex();
+        // Check the index independently before feeding it to the reference.
+        for (0..n) |pos| {
+            var slot = lattice.bucket_offsets[pos];
+            for (lattice.edges.items) |edge| {
+                if (edge.start_char != pos) continue;
+                try std.testing.expectEqual(edge.word_id, lattice.bucket_edges[slot].word_id);
+                slot += 1;
+            }
+            try std.testing.expectEqual(lattice.bucket_offsets[pos + 1], slot);
+        }
+        for ([_]Transition{ .{}, .{ .function = cost } }) |transition| {
+            errdefer std.debug.print("iteration={d} bigram={}\n", .{ iteration, transition.function != null });
+            const reference = if (transition.function == null)
+                decodeUnigram(allocator, &lattice)
+            else
+                decodeBigram(allocator, &lattice, transition);
+            var expected = reference catch |err| {
+                if (err != error.NoPath) return err;
+                try std.testing.expectError(error.NoPath, decodeWith(allocator, &lattice, transition));
+                continue;
+            };
+            defer expected.deinit(allocator);
+            var actual = try decodeWith(allocator, &lattice, transition);
+            defer actual.deinit(allocator);
+            try std.testing.expectEqualDeep(expected.items, actual.items);
+        }
+    }
 }
 
 test "viterbi chooses best complete path" {

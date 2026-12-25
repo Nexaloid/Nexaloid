@@ -1,18 +1,15 @@
 package nexaloid
 
 /*
-// The header and the library live inside the module: these paths used to reach into
-// `../../../core/zig-out`, which only resolves in a development checkout, so `go get` produced a
-// package that could not compile. Every platform links a static archive, so a consumer has no
-// shared library to install and no PATH/LD_LIBRARY_PATH to set. Windows needs `-lquadmath` and
-// `-lntdll` because Zig's compiler-rt calls `roundf128`, which MinGW's runtime does not define;
-// `roundf128_shim.c` supplies it from libquadmath's `roundq`.
+// Ship the C11 archive with the module. The legacy Zig archive needs the
+// optional Windows compatibility shim when built with nexaloid_zig_reference.
 #cgo CFLAGS: -I${SRCDIR}/include
-#cgo linux,amd64 LDFLAGS: -L${SRCDIR}/lib/linux-x64 -lnexaloid
-#cgo linux,arm64 LDFLAGS: -L${SRCDIR}/lib/linux-arm64 -lnexaloid
+#cgo linux,amd64 LDFLAGS: -L${SRCDIR}/lib/linux-x64 -lnexaloid -lm -ldl -pthread
+#cgo linux,arm64 LDFLAGS: -L${SRCDIR}/lib/linux-arm64 -lnexaloid -lm -ldl -pthread
 #cgo darwin,amd64 LDFLAGS: -L${SRCDIR}/lib/darwin-x64 -lnexaloid
 #cgo darwin,arm64 LDFLAGS: -L${SRCDIR}/lib/darwin-arm64 -lnexaloid
-#cgo windows,amd64 LDFLAGS: -L${SRCDIR}/lib/windows-x64 -lnexaloid -lquadmath -lntdll
+#cgo windows,amd64 LDFLAGS: -L${SRCDIR}/lib/windows-x64 -lnexaloid
+#cgo windows,amd64,nexaloid_zig_reference LDFLAGS: -lquadmath -lntdll
 #include <stdlib.h>
 #include "nexaloid.h"
 

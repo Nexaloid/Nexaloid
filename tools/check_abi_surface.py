@@ -1,17 +1,17 @@
 #!/usr/bin/env python3
 """Check that the public header and the compiled exports describe the same API.
 
-`core/include/nexaloid.h` is what C consumers compile against; `core/src/nexaloid_ffi.zig`
-is what they link against. When the two drift, a binding either fails to link, ships a
-function nobody documented, or reads the wrong bytes out of a struct — so this gate
-compares the function set **and** every shared struct's field names, order, and types.
+Compare the public C11 definitions, the reference implementation and the binding
+mirrors. Pass --library PATH to inspect an installed library with nm or objdump.
 
     python tools/check_abi_surface.py
 """
 
 from __future__ import annotations
 
+import argparse
 import re
+import subprocess
 import sys
 from pathlib import Path
 
@@ -203,6 +203,25 @@ def mirror_problems(
     return problems
 
 
+def c11_definitions() -> set[str]:
+    pattern = re.compile(r"^[\w *]+\b(nx_\w+)\s*\([^;{}]*\)\s*\{", re.MULTILINE)
+    return {
+        symbol for path in (ROOT / "core/c11").glob("*.c")
+        for symbol in pattern.findall(path.read_text(encoding="utf-8"))
+    }
+
+
+def library_exports(path: Path) -> set[str]:
+    if path.suffix == ".dll":
+        command = ["objdump", "-p", str(path)]
+    elif path.suffix == ".dylib":
+        command = ["nm", "-gU", str(path)]
+    else:
+        command = ["nm", "-D", "--defined-only", str(path)]
+    output = subprocess.check_output(command, text=True, errors="replace")
+    return set(re.findall(r"\s_?(nx_\w+)\s*$", output, re.MULTILINE))
+
+
 def exported() -> set[str]:
     return set(EXPORT_RE.findall(SOURCE.read_text(encoding="utf-8")))
 
@@ -309,6 +328,9 @@ def self_test() -> int:
 
 
 def main() -> int:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--library", type=Path)
+    args = parser.parse_args()
     exports = exported()
     declarations = declared()
     if not exports:
@@ -318,6 +340,13 @@ def main() -> int:
     undocumented = sorted(exports - declarations)
     unimplemented = sorted(declarations - exports)
     layout = layout_problems() + mirror_problems()
+    for name in sorted(declarations - c11_definitions()):
+        layout.append(f"missing C11 definition for {name}")
+    if args.library:
+        binary = library_exports(args.library)
+        for name in sorted(binary ^ declarations):
+            reason = "unexpected export" if name in binary else "missing export"
+            layout.append(f"{args.library}: {reason} {name}")
 
     print(f"exports={len(exports)} declarations={len(declarations)} structs={len(SHARED_STRUCTS)}")
     print(f"structs checked={len(SHARED_STRUCTS) + len(PLUGIN_STRUCTS)}")

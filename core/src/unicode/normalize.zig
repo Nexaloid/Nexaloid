@@ -34,6 +34,10 @@ pub fn normalizeInto(
     input: []const u32,
     form: Form,
 ) Error!void {
+    if (@import("core_options").c11) {
+        const c = @import("c11");
+        return @import("c11.zig").append(allocator, out, input, if (form == .nfkc) c.NX_C11_NFKC else c.NX_C11_NFC);
+    }
     const start = out.items.len;
     try decomposeInto(allocator, out, input, form == .nfkc);
     const segment = out.items[start..];
@@ -55,6 +59,8 @@ pub fn caseFoldInto(
     out: *std.ArrayListUnmanaged(u32),
     input: []const u32,
 ) Error!void {
+    if (@import("core_options").c11)
+        return @import("c11.zig").append(allocator, out, input, @import("c11").NX_C11_CASE);
     for (input) |cp| {
         if (findMapping(tables.case_folding, cp)) |index| {
             const entry = tables.case_folding[index];
@@ -213,6 +219,17 @@ fn composePair(first: u32, second: u32) ?u32 {
 }
 
 // ---------------------------------------------------------------------------
+test "C11 full case folding agrees with all generated Zig mappings" {
+    if (!@import("core_options").c11) return error.SkipZigTest;
+    const allocator = std.testing.allocator;
+    var cps: std.ArrayListUnmanaged(u32) = .empty;
+    defer cps.deinit(allocator);
+    for (tables.case_folding) |entry| try cps.append(allocator, entry.cp);
+    const actual = try caseFold(allocator, cps.items);
+    defer allocator.free(actual);
+    try std.testing.expectEqualSlices(u32, &tables.case_folding_pool, actual);
+}
+
 // Conformance (NormalizationTest.txt, UCD 16.0.0)
 
 const conformance = @embedFile("testdata/NormalizationTest.txt");

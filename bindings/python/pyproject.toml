@@ -25,6 +25,7 @@ where = ["src"]
 # layout existed in the source tree and not in any wheel. `.pdb` debug symbols and `.lib` import
 # libraries are not runtime files and were riding along for no reason.
 nexaloid = [
+    "NATIVE-NOTICES.txt",
     "native/*.dll",
     "native/*.so",
     "native/*.dylib",

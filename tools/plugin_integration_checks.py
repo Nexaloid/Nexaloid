@@ -106,23 +106,21 @@ def build_plugin(out_path: Path) -> None:
     )
 
 
-def core_plugin_path(stem: str) -> Path:
-    """Where `zig build plugins` installs a provider binary.
+def build_provider(stem: str, out_path: Path) -> None:
+    from zig_build import build_plugins, plugin_file
 
-    The build installs the normalized name (no `lib` prefix) so the loader and the
-    packaging tools see the same file on every platform.
-    """
-    if sys.platform == "win32":
-        return ROOT / "core" / "zig-out" / "bin" / f"{stem}.dll"
-    suffix = ".dylib" if sys.platform == "darwin" else ".so"
-    return ROOT / "core" / "zig-out" / "lib" / f"{stem}{suffix}"
+    work = ROOT / ".work"
+    work.mkdir(exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=work, prefix=f"provider-{os.getpid()}-") as tmp:
+        prefix = Path(tmp)
+        result = build_plugins(prefix)
+        if result.returncode:
+            raise RuntimeError(f"{stem} build failed: {result.stderr}")
+        shutil.copyfile(plugin_file(prefix, stem), out_path)
 
 
 def build_hmm_plugin(out_path: Path) -> None:
-    # Zig 0.17 removed @cImport, so the provider is built by the build system with
-    # the translated `c` module rather than a bare `zig build-lib` invocation.
-    subprocess.run(["zig", "build", "plugins"], cwd=ROOT / "core", check=True)
-    shutil.copyfile(core_plugin_path("nexaloid_plugin_hmm_lattice"), out_path)
+    build_provider("nexaloid_plugin_hmm_lattice", out_path)
 
 
 def test_hmm_plugin() -> None:
@@ -218,6 +216,7 @@ def assert_token_hooks(tmp_path: Path) -> None:
     try:
         tokenizer.load_plugin(filter_path)
         assert [token.text for token in tokenizer.tokenize("文档秒")] == ["文档"]
+        assert [token.text for token in tokenizer.tokenize("文档秒北京")] == ["文档", "北京"]
     finally:
         tokenizer.close()
 
@@ -230,8 +229,7 @@ def assert_token_hooks(tmp_path: Path) -> None:
 
 
 def build_entity_plugin(out_path: Path) -> None:
-    subprocess.run(["zig", "build", "plugins"], cwd=ROOT / "core", check=True)
-    shutil.copyfile(core_plugin_path("nexaloid_plugin_entity_bmes"), out_path)
+    build_provider("nexaloid_plugin_entity_bmes", out_path)
 
 
 def assert_plugin_tokenizer(tokenizer: Tokenizer) -> None:

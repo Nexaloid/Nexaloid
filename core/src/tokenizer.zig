@@ -627,7 +627,15 @@ fn scanCodepoints(
     // avoids the geometric regrowth that dominates short-call cost.
     try chars.ensureTotalCapacity(allocator, text.len);
     try codepoints.ensureTotalCapacity(allocator, text.len);
-    try offsets.ensureTotalCapacity(allocator, text.len + 1);
+    try offsets.ensureTotalCapacity(allocator, try std.math.add(usize, text.len, 1));
+    if (@import("core_options").c11) {
+        const count = @import("c11").nx_c11_scan(text.ptr, text.len, @ptrCast(chars.items.ptr), codepoints.items.ptr, offsets.items.ptr);
+        if (count == std.math.maxInt(usize)) return error.InvalidUtf8;
+        chars.items.len = count;
+        codepoints.items.len = count;
+        offsets.items.len = count + 1;
+        return;
+    }
     var index: usize = 0;
     var char_index: u32 = 0;
     while (index < text.len) {
@@ -660,6 +668,10 @@ fn clusterChars(
     cp_chars: []const types.NxChar,
 ) ![]types.NxChar {
     const chars = try allocator.alloc(types.NxChar, segments.clusters.len);
+    if (@import("core_options").c11) {
+        @import("c11").nx_c11_cluster_chars(@ptrCast(segments.clusters.ptr), segments.clusters.len, @ptrCast(cp_chars.ptr), @ptrCast(chars.ptr));
+        return chars;
+    }
     // A cluster is only a "space" cluster when every codepoint in it is whitespace.
     // UAX #29 attaches a ZWJ or a combining mark to a preceding space, and treating
     // such a cluster as whitespace would let `preserve_whitespace = false` delete a

@@ -24,7 +24,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 HEADER = ROOT / "core" / "include" / "nexaloid.h"
-FFI = ROOT / "core" / "src" / "nexaloid_ffi.zig"
+sys.path.insert(0, str(ROOT / "tools"))
+from check_abi_surface import declared, exported  # noqa: E402
 
 ARRAY_POINTERS = (
     "const uint8_t *",
@@ -37,9 +38,8 @@ ARRAY_POINTERS = (
 
 def declarations() -> dict[str, str]:
     header = HEADER.read_text(encoding="utf-8")
-    exports = sorted(set(re.findall(r"export fn (nx_[a-z0-9_]+)", FFI.read_text(encoding="utf-8"))))
     found: dict[str, str] = {}
-    for name in exports:
+    for name in declared():
         match = re.search(re.escape(name) + r"\s*\(([^;]*?)\)\s*;", header, re.DOTALL)
         if match is not None:
             found[name] = " ".join(match.group(1).split())
@@ -47,16 +47,15 @@ def declarations() -> dict[str, str]:
 
 
 def main() -> int:
-    declared = declarations()
-    ffi = FFI.read_text(encoding="utf-8")
-    exports = sorted(set(re.findall(r"export fn (nx_[a-z0-9_]+)", ffi)))
+    signatures = declarations()
+    exports = exported()
 
     problems: list[str] = []
-    missing = [name for name in exports if name not in declared]
+    missing = [name for name in exports if name not in signatures]
     for name in missing:
         problems.append(f"{name} is exported but not declared in the header")
 
-    for name, parameters in sorted(declared.items()):
+    for name, parameters in sorted(signatures.items()):
         for pointer in ARRAY_POINTERS:
             if pointer not in parameters:
                 continue
@@ -68,7 +67,7 @@ def main() -> int:
         print(f"ABI  {problem}")
     if problems:
         return 1
-    print(f"{len(declared)} export(s): every array parameter carries a length")
+    print(f"{len(signatures)} export(s): every array parameter carries a length")
     return 0
 
 

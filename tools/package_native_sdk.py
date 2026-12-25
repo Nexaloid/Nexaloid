@@ -28,82 +28,30 @@ ZIG_TARGETS = {
 }
 
 
-def build_root(platform: str) -> Path:
-    """Build this platform's core and providers, and return the prefix they live in.
-
-    The packager used to glob `core/zig-out`, which holds whatever the last build happened to
-    leave: a Linux SDK packaged from a Windows build tree, or a macOS one that failed outright
-    because the `.dylib` providers were never put there. Building the target first makes each
-    archive correct by construction, and an SDK never mixes platforms.
-    """
-    import subprocess
-
+def build_root(platform: str, prefix: Path) -> None:
+    """Build all C11 libraries into one private prefix for this SDK invocation."""
     target = ZIG_TARGETS.get(platform)
     if target is None:
         raise SystemExit(f"unknown platform {platform!r}; known: {', '.join(sorted(ZIG_TARGETS))}")
-    prefix = ROOT / ".work" / "native-sdk" / platform
-    built = subprocess.run(
-        ["zig", "build", "-Doptimize=ReleaseFast", f"-Dtarget={target}", "--prefix", str(prefix)],
-        cwd=ROOT / "core",
-        capture_output=True,
-        text=True,
-    )
-    if built.returncode != 0:
-        raise SystemExit(f"the core did not build for {platform}: {(built.stderr or '').strip()[-200:]}")
-
-    providers = build_plugins(prefix, target=target)
-    if providers.returncode != 0:
-        raise SystemExit(
-            f"providers did not build for {platform}: {(providers.stderr or '').strip()[-200:]}"
-        )
-    return prefix
+    for name, build in (("core", build_core), ("providers", build_plugins)):
+        result = build(prefix, target=target)
+        if result.returncode:
+            raise SystemExit(f"{name} did not build for {platform}: {(result.stderr or '').strip()[-1000:]}")
 
 
-def build_static_archive(platform: str) -> "Path | None":
-    """A static archive for windows-gnu, so a consumer can ship one executable.
-
-    Zig builds it from the same sources; mingw links it directly. Without it the archive only
-    offered a DLL, and deployment meant copying `nexaloid.dll` beside every executable.
-    """
-    if not platform.startswith("windows"):
-        return None
-    import subprocess
-
-    prefix = build_root(platform)
-    target = prefix / "lib" / "libnexaloid.a"
-    # Always rebuild: a cached archive outlived a signature change and the static example then
-    # linked a library with a different ABI, failing with an unexplained invalid-config status.
-    built = build_core(prefix, target=ZIG_TARGETS[platform])
-    if built.returncode != 0 or not target.is_file():
-        print(f"static archive for {platform} did not build: {(built.stderr or '').strip()[-160:]}")
-        return None
-    # Zig 0.17 writes an archive without an armap; MinGW ld refuses it ("archive has no index").
-    # ranlib is part of the MinGW toolchain that links this archive.
-    if shutil.which("ranlib"):
-        subprocess.run(["ranlib", str(target)], capture_output=True, check=False)
-    return target
-
-
-def native_libs(platform: str) -> list[Path]:
-    prefix = build_root(platform)
+def native_libs(platform: str, prefix: Path) -> list[Path]:
+    static = prefix / "lib" / "libnexaloid.a"
     if platform.startswith("windows-"):
-        static = build_static_archive(platform)
-        names = ("nexaloid.dll", "nexaloid.lib", "libnexaloid.dll.a", "libnexaloid.a")
-        libs = [path for name in names for path in prefix.rglob(name)]
-        if static is not None and static not in libs:
-            libs.append(static)
-        if not libs:
-            raise FileNotFoundError(f"native library for {platform} under {prefix}")
-        return libs
-    elif platform.startswith("darwin-"):
-        names = ("libnexaloid.dylib",)
+        # MinGW needs an archive index when linking the Windows static library.
+        subprocess.run(["zig", "ranlib", str(static)], check=True)
+        libraries = [prefix / "bin" / "nexaloid.dll", prefix / "lib" / "nexaloid.lib", static]
     else:
-        names = ("libnexaloid.so", "libnexaloid.a")
-
-    libs = [path for name in names for path in prefix.rglob(name)]
-    if not libs:
-        raise FileNotFoundError(f"native library for {platform} under {prefix}")
-    return libs
+        suffix = ".dylib" if platform.startswith("darwin-") else ".so"
+        libraries = [prefix / "lib" / f"libnexaloid{suffix}", static]
+    for path in libraries:
+        if not path.is_file():
+            raise FileNotFoundError(f"missing native library for {platform}: {path}")
+    return libraries
 
 
 def plugin_lib_names(platform: str) -> tuple[str, str]:
@@ -116,10 +64,9 @@ def plugin_lib_names(platform: str) -> tuple[str, str]:
     return tuple(f"nexaloid_plugin_{stem}{suffix}" for stem in ("hmm_lattice", "entity_bmes"))
 
 
-def native_plugins(platform: str) -> list[Path]:
+def native_plugins(platform: str, prefix: Path) -> list[Path]:
     out = []
     missing = []
-    prefix = build_root(platform)
     for name in plugin_lib_names(platform):
         matches = list(prefix.rglob(name))
         if matches:
@@ -131,30 +78,18 @@ def native_plugins(platform: str) -> list[Path]:
     return out
 
 
-def ensure_dict() -> "Path":
-    """Compile data/dict/nexaloid.nxdict from the tracked source when it is absent.
-
-    Only the text dictionary is in source control: the compiled form is 78 MB, derived and
-    deterministic, so a fresh clone compiles it instead of carrying it.
-    """
-    built = ROOT / "data" / "dict" / "nexaloid.nxdict"
-    if built.is_file():
-        return built
-    source = ROOT / "data" / "dict" / "nexaloid.tsv"
-    if not source.is_file():
-        raise FileNotFoundError(source)
-    import subprocess
-    import sys
-
-    built.parent.mkdir(parents=True, exist_ok=True)
-    print(f"compiling {source.name} -> {built.name} (not in source control)")
-    result = subprocess.run(
-        [sys.executable, str(ROOT / "tools" / "nxdict_builder.py"), str(source), str(built)],
-        check=False,
+def copy_dict(root: Path) -> None:
+    """Use a prebuilt dictionary or compile directly into the isolated SDK tree."""
+    source = ROOT / "data" / "dict" / "nexaloid.nxdict"
+    target = root / "data" / "dict" / source.name
+    if source.is_file():
+        copy(source, target)
+        return
+    target.parent.mkdir(parents=True, exist_ok=True)
+    subprocess.run(
+        [sys.executable, str(ROOT / "tools" / "nxdict_builder.py"), str(source.with_suffix(".tsv")), str(target)],
+        check=True,
     )
-    if result.returncode != 0 or not built.is_file():
-        raise SystemExit("dictionary build failed")
-    return built
 
 
 def copy(src: Path, dst: Path) -> None:
@@ -262,6 +197,52 @@ def copy_fixture_pack(root: Path) -> None:
             shutil.copy2(artifact, destination / artifact.name)
 
 
+# Explicit list so in-tree build products and local experiments never enter an SDK.
+C11_SOURCES = {
+    "": (
+        "CMakeLists.txt", "batch.c", "breaks.c", "bundle.c", "dict.c", "internal.h", "languages.h",
+        "lattice.c", "output.c", "pack.c", "plugin.c", "plugin_host.h", "profile.c", "rules.c",
+        "runtime.c", "runtime.h", "segment.c", "sha256.c", "test.c", "tokenize.c", "unicode.c",
+        "unicode_data.inc", "UNICODE-LICENSE.txt", "utf8.c", "version.h",
+    ),
+    "vendor/yyjson": ("LICENSE", "yyjson.c", "yyjson.h"),
+    "providers": ("CMakeLists.txt", "common.c", "common.h", "entity.c", "hmm.c"),
+    "providers/vendor/miniz": (
+        "LICENSE", "miniz.h", "miniz_common.h", "miniz_export.h", "miniz_tdef.h",
+        "miniz_tinfl.c", "miniz_tinfl.h", "miniz_zip.h",
+    ),
+}
+
+
+def copy_c11_sources(root: Path) -> None:
+    source = ROOT / "core" / "c11"
+    for directory, names in C11_SOURCES.items():
+        for name in names:
+            copy(source / directory / name, root / "c11" / directory / name)
+
+
+C11_BUILD = """## Build the C11 runtime and model providers
+
+From the package root, use CMake 3.16 or later and a C11 compiler.
+The build uses the bundled yyjson parser and miniz decompressor.
+
+```sh
+cmake -S c11 -B build -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF
+cmake --build build --config Release
+cmake --install build --config Release --prefix rebuilt
+```
+
+The install step places shared libraries in `rebuilt/bin` on Windows and `rebuilt/lib` on
+Linux and macOS. To compile only the providers, replace the build and install steps with
+`cmake --build build --config Release --target nexaloid_plugin_hmm_lattice nexaloid_plugin_entity_bmes`.
+The provider libraries appear under `build/providers/`, possibly in a configuration subdirectory.
+
+The C11 sources include the Unicode data license in `c11/UNICODE-LICENSE.txt`, the yyjson
+license in `c11/vendor/yyjson/LICENSE`, and the miniz license in `c11/providers/vendor/miniz/LICENSE`.
+Keep these notices with any redistributed copies.
+"""
+
+
 def copy_language_files(language: str, root: Path) -> None:
     if language in ("all", "c", "cpp", "zig"):
         copy(ROOT / "core" / "include" / "nexaloid.h", root / "include" / "nexaloid.h")
@@ -282,16 +263,10 @@ def copy_language_files(language: str, root: Path) -> None:
         # The runnable example, not `tests/regression.zig`: that file is written for `zig test`,
         # and `std.testing` is inert in an executable, so running it as a demo crashes.
         copy(ROOT / "bindings" / "zig" / "examples" / "tokenize.zig", root / "examples" / "zig" / "tokenize.zig")
-        (root / "zig" / "README.md").write_text(
-            ZIG_README.format(version="2.4.0"),
-            encoding="utf-8",
-        )
+        write_text(root / "zig" / "README.md", ZIG_README)
 
     copy_fixture_pack(root)
-
-    if language in ("all", "c", "cpp", "zig"):
-        copy(ROOT / "tools" / "hmm_lattice_plugin.zig", root / "plugins" / "hmm_lattice_plugin.zig")
-        copy(ROOT / "tools" / "entity_bmes_plugin.zig", root / "plugins" / "entity_bmes_plugin.zig")
+    copy_c11_sources(root)
 
 
 def write_package_readme(root: Path, version: str, platform: str, language: str) -> None:
@@ -324,37 +299,44 @@ Search preserves every non-whitespace token on the Accurate path, including sing
 - `data/dict/nexaloid.nxdict`: bundled dictionary
 - `data/hmm/`: optional BMES HMM lattice artifact and manifest
 - `data/entity/`: bundled release-safe entity BMES artifact, manifest, and notices
-- `plugins/hmm_lattice_plugin.zig`: optional BMES HMM CandidateProvider plugin source
-- `plugins/entity_bmes_plugin.zig`: optional entity BMES CandidateProvider plugin source
-- `examples/`: language regression examples
+- `c11/` contains the native runtime sources and CMake project
+- `c11/providers/hmm.c` and `c11/providers/entity.c` implement the candidate providers
+- `examples/` contains language examples
 
-Set the runtime library path to `lib/` before running examples.
-On Windows with MinGW, link the import library `lib/nexaloid.lib` and keep `nexaloid.dll` beside
-the executable. For a single static executable link `lib/libnexaloid.a` with `zig cc -lntdll`:
-Zig 0.17's compiler-rt references `roundf128`, which MinGW's libgcc/libquadmath do not define, so
-the plain MinGW driver cannot link that archive.
-If `lib/` contains `nexaloid_plugin_hmm_lattice.*`, load it with `data/hmm/bmes_hmm_wordhub_lattice.nxhmm` as the plugin config path.
-For score calibration, pass JSON such as `{{"artifact":"data/hmm/bmes_hmm_wordhub_lattice.nxhmm","hmm_score":-14.0,"lexicon_score":-5.0,"thread_safe":true}}`.
-Always prefer the JSON form over a bare path: `thread_safe` can only be declared in JSON, and a plugin loaded without it forces batch tokenization to stay serialized (measured ~1.45x slower on an 8-thread batch).
-Load `lib/nexaloid_plugin_entity_bmes.*` and pass `data/entity/entity_bmes_perceptron.nxbmes` as its config path.
-Prefer the JSON form `{{"artifact":"data/entity/entity_bmes_perceptron.nxbmes","score_per_char":3.0,"edge_penalty":10.0,"min_margin":35.0,"thread_safe":true}}`: `thread_safe` can only be declared in JSON, and without it batch tokenization stays serialized (measured ~1.26x on an 8-thread batch). The values are also published in the manifest `runtime` block.
+Set the runtime library path to `lib/` before running examples. On Windows, link
+`lib/nexaloid.lib` and keep `nexaloid.dll` beside the executable. The static archive
+is `lib/libnexaloid.a`. For a static link on Linux, add `-lm -ldl -pthread` after the archive.
+
+{C11_BUILD}
+## Load a model provider
+
+Load `lib/nexaloid_plugin_hmm_lattice.*` with
+`{{"artifact":"data/hmm/bmes_hmm_wordhub_lattice.nxhmm","hmm_score":-14.0,"lexicon_score":-5.0,"thread_safe":true}}`.
+Load `lib/nexaloid_plugin_entity_bmes.*` with
+`{{"artifact":"data/entity/entity_bmes_perceptron.nxbmes","score_per_char":3.0,"edge_penalty":10.0,"min_margin":35.0,"thread_safe":true}}`.
+Use the filename extension for your platform. Both providers accept a bare artifact path.
+The JSON form also allows score calibration and parallel batch tokenization with `thread_safe`.
 """,
     )
 
 
 def package(version: str, platform: str, out_dir: Path, language: str) -> Path:
     name = package_name(version, platform, language)
-    with tempfile.TemporaryDirectory() as tmp:
+    work = ROOT / ".work"
+    work.mkdir(exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=work, prefix="native-sdk-") as tmp:
+        prefix = Path(tmp) / "native"
+        build_root(platform, prefix)
         root = Path(tmp) / name
         copy(ROOT / "LICENSE", root / "LICENSE")
         write_package_readme(root, version, platform, language)
         copy_language_files(language, root)
-        copy(ensure_dict(), root / "data" / "dict" / "nexaloid.nxdict")
+        copy_dict(root)
         copy_hmm(root)
         copy_entity(root)
-        for lib in native_libs(platform):
+        for lib in native_libs(platform, prefix):
             copy(lib, root / "lib" / lib.name)
-        for plugin in native_plugins(platform):
+        for plugin in native_plugins(platform, prefix):
             copy(plugin, root / "lib" / plugin.name)
         if platform.startswith("windows"):
             place_windows_runtime(root)

@@ -4,8 +4,7 @@
 The cgo directives reached outside the module (`-L../../../core/zig-out/lib`), which only resolves
 in a development checkout; a module consumer got a package that could not compile. Every platform
 now gets a **static** archive, so a consumer has no shared library to install and no
-PATH/LD_LIBRARY_PATH to set. Windows additionally needs the `roundf128` shim that ships in the
-package, because Zig's compiler-rt calls a libquadmath function MinGW spells differently.
+PATH/LD_LIBRARY_PATH to set.
 
     python tools/stage_go_module.py
 """
@@ -13,12 +12,13 @@ package, because Zig's compiler-rt calls a libquadmath function MinGW spells dif
 from __future__ import annotations
 
 import shutil
-import subprocess
+import os
+import tempfile
 import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from zig_build import build_core
+from zig_build import build_core, stage_notices
 
 ROOT = Path(__file__).resolve().parents[1]
 MODULE = ROOT / "bindings" / "go" / "nexaloid"
@@ -34,21 +34,10 @@ TARGETS = {
 }
 
 
-def stage(prefix: Path, tag: str, target: str) -> list[str]:
+def stage(prefix: Path, tag: str) -> list[str]:
     directory = MODULE / "lib" / tag
-    if directory.exists():
-        shutil.rmtree(directory)
-    directory.mkdir(parents=True)
+    directory.mkdir(parents=True, exist_ok=True)
     staged: list[str] = []
-
-    if tag.startswith("windows"):
-        # Static, like the other platforms: Zig's compiler-rt needs `roundf128`, which the module's
-        # roundf128_shim.c supplies from libquadmath, so the consumer links no DLL and sets no PATH.
-        artifact = prefix / "lib" / "libnexaloid.a"
-        if artifact.is_file():
-            shutil.copy2(artifact, directory / "libnexaloid.a")
-            staged.append("libnexaloid.a")
-        return staged
 
     artifact = prefix / "lib" / "libnexaloid.a"
     if artifact.is_file():
@@ -58,6 +47,7 @@ def stage(prefix: Path, tag: str, target: str) -> list[str]:
 
 
 def main() -> int:
+    stage_notices(MODULE)
     header = CORE / "include" / "nexaloid.h"
     (MODULE / "include").mkdir(parents=True, exist_ok=True)
     shutil.copy2(header, MODULE / "include" / header.name)
@@ -77,18 +67,16 @@ def main() -> int:
 
     failures = 0
     for tag, target in TARGETS.items():
-        prefix = ROOT / ".work" / "go-libs" / target
-        built = subprocess.run(
-            ["zig", "build", "-Doptimize=ReleaseFast", f"-Dtarget={target}", "--prefix", str(prefix)],
-            cwd=CORE,
-            capture_output=True,
-            text=True,
-        )
+        work = ROOT / ".work"
+        work.mkdir(exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix=f"go-{os.getpid()}-", dir=work) as tmp:
+            prefix = Path(tmp)
+            built = build_core(prefix, target=target)
+            staged = [] if built.returncode else stage(prefix, tag)
         if built.returncode != 0:
             print(f"{tag:14} the core did not build: {(built.stderr or '').strip()[-160:]}")
             failures += 1
             continue
-        staged = stage(prefix, tag, target)
         if not staged:
             print(f"{tag:14} no library was produced")
             failures += 1

@@ -29,6 +29,13 @@ sys.path.insert(0, str(ROOT / "bindings" / "python" / "src"))
 from nexaloid import Tokenizer, available_languages  # noqa: E402
 
 
+def provider(stem: str) -> Path:
+    from nexaloid.tokenizer import _LIB
+
+    suffix = {"win32": ".dll", "darwin": ".dylib"}.get(sys.platform, ".so")
+    return Path(_LIB._name).resolve().with_name(f"nexaloid_plugin_{stem}{suffix}")
+
+
 def texts(tokenizer: Tokenizer, text: str) -> list[str]:
     return [token.text for token in tokenizer.tokenize(text)]
 
@@ -373,6 +380,90 @@ def check_folded_binary_dictionary() -> None:
             pass
         else:
             raise AssertionError("unfolded dictionary accepted by a folded profile")
+
+
+def check_language_pack_hash_mismatch() -> None:
+    """A mismatched digest must identify the file, both hashes and the configuration error."""
+    import hashlib
+    from nexaloid.tokenizer import NexaloidError
+
+    with tempfile.TemporaryDirectory() as tmp:
+        pack = Path(tmp)
+        data = b"example\t40\n"
+        (pack / "lexicon.tsv").write_bytes(data)
+        digest = hashlib.sha256(data).hexdigest()
+        wrong = "0" * 64
+        manifest = {"tag": "en", "dict": "lexicon.tsv", "dict_sha256": wrong}
+        path = pack / "pack.json"
+        path.write_text(json.dumps(manifest), encoding="utf-8")
+        tokenizer = Tokenizer(language="en")
+        try:
+            try:
+                tokenizer.load_language_pack(pack)
+            except NexaloidError as error:
+                message = str(error)
+                for detail in ("invalid config", "lexicon.tsv", digest, wrong):
+                    assert detail in message, (detail, message)
+            else:
+                raise AssertionError("lexicon.tsv was accepted despite its incorrect SHA-256")
+            assert tokenizer.lexicon_count == 1, tokenizer.lexicon_count
+            manifest["dict_sha256"] = digest.upper()
+            path.write_text(json.dumps(manifest), encoding="utf-8")
+            tokenizer.load_language_pack(pack)
+            assert tokenizer.lexicon_count == 2, tokenizer.lexicon_count
+        finally:
+            tokenizer.close()
+
+
+def check_language_pack_rollback() -> None:
+    """A late matrix error must undo profile registration, lexicon insertion and word IDs."""
+    import struct
+    from nexaloid.tokenizer import Mode, NexaloidError, _CALLBACK, _LIB
+
+    with tempfile.TemporaryDirectory() as tmp:
+        pack = Path(tmp)
+        tag = "xx-Latn"
+        profile = {"tag": tag, "scripts": ["latin"]}
+        manifest = {
+            "tag": tag, "dict": "lexicon.tsv", "bigram": "table.f32",
+            "bigram_rows": 1, "bigram_cols": 1,
+        }
+        (pack / "profile.json").write_text(json.dumps(profile), encoding="utf-8")
+        (pack / "pack.json").write_text(json.dumps(manifest), encoding="utf-8")
+        (pack / "lexicon.tsv").write_bytes(b"example\t40\n")
+        table = pack / "table.f32"
+        tokenizer = Tokenizer(language="en")
+        try:
+            baseline = tokenizer.tokenize("example")
+            for label, data in (("truncated", b"\0" * 3), ("non-finite", struct.pack("<f", float("nan")))):
+                table.write_bytes(data)
+                try:
+                    tokenizer.load_language_pack(pack)
+                except NexaloidError as error:
+                    assert "invalid config" in str(error), (label, str(error))
+                else:
+                    raise AssertionError(f"{label} table.f32 was accepted")
+                tags = tokenizer.runtime_profile_tags()
+                assert tags == [], (label, "leaked runtime profiles", tags)
+                assert tokenizer.lexicon_count == 1, (label, tokenizer.lexicon_count)
+                assert tokenizer.tokenize("example") == baseline, label
+
+            table.write_bytes(struct.pack("<f", 0.0))
+            tokenizer.load_language_pack(pack)
+            assert tokenizer.runtime_profile_tags() == [tag], tokenizer.runtime_profile_tags()
+            assert tokenizer.lexicon_count == 2, tokenizer.lexicon_count
+            # The public Python token omits the native word ID. With no starting dictionary,
+            # the first successful insertion must still receive ID 1 after both failures.
+            ids = []
+
+            @_CALLBACK
+            def collect(raw, text, size, context):
+                ids.append(raw.contents.word_id)
+
+            status = _LIB.nx_tokenize(tokenizer._engine, b"example", 7, int(Mode.ACCURATE), collect, None)
+            assert status == 0 and ids == [1], (status, ids)
+        finally:
+            tokenizer.close()
 
 
 def check_pack_supplied_profile() -> None:
@@ -1551,10 +1642,7 @@ def check_plugin_failures_name_their_cause() -> None:
 
     # An entity provider without its artifact must say the configuration was refused, not merely
     # that the plugin failed.
-    plugin = ROOT / "core" / "zig-out" / "bin" / (
-        "nexaloid_plugin_entity_bmes.dll" if sys.platform == "win32" else
-        "nexaloid_plugin_entity_bmes.so"
-    )
+    plugin = provider("entity_bmes")
     if plugin.is_file():
         tokenizer = Tokenizer()
         try:
@@ -1692,12 +1780,8 @@ def check_loaded_providers_can_be_described() -> None:
     finally:
         tokenizer.close()
 
-    plugin = ROOT / "core" / "zig-out" / "bin" / (
-        "nexaloid_plugin_hmm_lattice.dll" if sys.platform == "win32" else
-        "nexaloid_plugin_hmm_lattice.so" if sys.platform.startswith("linux") else
-        "nexaloid_plugin_hmm_lattice.dylib"
-    )
-    artifact = ROOT / "bindings" / "node" / "data" / "hmm" / "bmes_hmm_wordhub_lattice.nxhmm"
+    plugin = provider("hmm_lattice")
+    artifact = ROOT / "data" / "hmm" / "bmes_hmm_wordhub_lattice.nxhmm"
     if not (plugin.is_file() and artifact.is_file()):
         print("skipping the provider description: the HMM artifacts are not built")
         return
@@ -2918,7 +3002,7 @@ def check_engine_cost_is_documented() -> None:
     assert construct("zh-Hans") < 3.0, "the Chinese dictionary no longer loads promptly"
 
     if sys.platform != "win32":
-        print("skipping the private-memory check: mapping is implemented on Windows only")
+        print("skipping the private-memory check: the commit counter uses Windows APIs")
         return
 
     commit = _committed_mb()
@@ -3188,12 +3272,8 @@ def check_batch_edge_cases() -> None:
 
     # A plugin is not thread-safe by contract, so the core clamps the worker count; the result
     # must be identical no matter what the caller asked for.
-    plugin = ROOT / "core" / "zig-out" / "bin" / (
-        "nexaloid_plugin_hmm_lattice.dll" if sys.platform == "win32" else
-        "nexaloid_plugin_hmm_lattice.so" if sys.platform.startswith("linux") else
-        "nexaloid_plugin_hmm_lattice.dylib"
-    )
-    artifact = ROOT / "bindings" / "node" / "data" / "hmm" / "bmes_hmm_wordhub_lattice.nxhmm"
+    plugin = provider("hmm_lattice")
+    artifact = ROOT / "data" / "hmm" / "bmes_hmm_wordhub_lattice.nxhmm"
     if not (plugin.is_file() and artifact.is_file()):
         print("skipping the plugin thread clamp: the HMM artifacts are not built")
         return
@@ -3401,6 +3481,8 @@ CHECKS = [
     check_pos_namespaces,
     check_folded_binary_dictionary,
     check_language_pack,
+    check_language_pack_hash_mismatch,
+    check_language_pack_rollback,
     check_language_pack_builder,
     check_language_pack_kind,
     check_language_pack_scaffold,

@@ -30,11 +30,6 @@ ROOT = Path(__file__).resolve().parents[1]
 
 PLATFORMS = ("linux-x64", "darwin-arm64", "windows-x64")
 DISTRO = "Ubuntu-F"
-# Zig 0.17's std calls ntdll directly (`NtCreateSection`, `RtlExitUserProcess`). The Windows
-# host examples may link either the import library or the static archive depending on what the
-# archive carries, and -lntdll is what both shapes need.
-WINDOWS_LINK_EXTRA = ("-lntdll",)
-
 ELF_MACHINE = {62: "x86_64", 183: "aarch64"}
 MACHO_CPU = {0x0100_0007: "x86_64", 0x0100_000C: "arm64"}
 COFF_MACHINE = {0x8664: "x86_64", 0xAA64: "arm64"}
@@ -324,7 +319,7 @@ def run_host_examples() -> list[str]:
                     *flags,
                     str(sdk / source),
                     str(library),
-                    *(WINDOWS_LINK_EXTRA if platform.startswith("windows") else ()),
+                    *(("-lm", "-ldl", "-pthread") if platform.startswith("linux") else ()),
                     "-o",
                     str(binary),
                 ]
@@ -365,10 +360,6 @@ def run_host_static_examples() -> list[str]:
     beside every executable. A static archive ships now, and only linking it proves it works: the
     DLL may still be sitting in `lib/` for the shared path.
 
-    Zig 0.17's compiler-rt (bundled into the archive) references `roundf128`, which MinGW's
-    libgcc/libquadmath do not define; `zig cc` links its matching runtime, so the static path uses
-    the Zig driver. The shared/import-library path stays on plain MinGW gcc (`run_host_examples`).
-
     Windows-only. On ELF hosts `run_host_examples` already links the archive.
     """
     platform = host_platform()
@@ -384,8 +375,8 @@ def run_host_static_examples() -> list[str]:
     work.mkdir(parents=True)
 
     builds = {
-        "c": (["zig", "cc", "-target", "x86_64-windows-gnu"], [], "examples/c/regression.c"),
-        "cpp": (["zig", "c++", "-target", "x86_64-windows-gnu"], ["-std=c++17"], "examples/cpp/regression.cpp"),
+        "c": (["gcc"] if shutil.which("gcc") else ["zig", "cc", "-target", "x86_64-windows-gnu"], [], "examples/c/regression.c"),
+        "cpp": (["g++"] if shutil.which("g++") else ["zig", "c++", "-target", "x86_64-windows-gnu"], ["-std=c++17"], "examples/cpp/regression.cpp"),
     }
     for language, (cc, flags, source) in builds.items():
         with tempfile.TemporaryDirectory() as temporary:
@@ -420,7 +411,6 @@ def run_host_static_examples() -> list[str]:
                 [
                     *cc, f"-I{sdk / 'include'}", *flags,
                     str(sdk / source), str(archive),
-                    "-lntdll",
                     "-o", str(binary),
                 ],
                 cwd=work,

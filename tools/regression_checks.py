@@ -713,6 +713,18 @@ def check_real_text_regression() -> None:
     assert real_text_main() == 0
 
 
+def check_chunk_offsets() -> None:
+    # The 512-cluster window backs up to a space before decoding the last run.
+    text = "a" * 300 + " " + "北京" * 120
+    tokenizer = Tokenizer()
+    try:
+        last = tokenizer.tokenize(text)[-1]
+        assert (last.start_char, last.end_char) == (539, 541), last
+        assert (last.start_byte, last.end_byte) == (1015, 1021), last
+    finally:
+        tokenizer.close()
+
+
 def check_normalization_offsets() -> None:
     from nexaloid import NormalizationError, normalize_with_offsets
 
@@ -850,6 +862,7 @@ def main() -> int:
         check_nxdict_builder_rejects_invalid_rows,
         check_real_text_regression,
         check_normalization_offsets,
+        check_chunk_offsets,
         check_emoji_offsets,
         check_language_profiles,
         check_multilingual_contract,

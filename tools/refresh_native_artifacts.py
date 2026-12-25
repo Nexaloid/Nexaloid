@@ -30,8 +30,8 @@ ROOT = Path(__file__).resolve().parents[1]
 NATIVE = ROOT / "bindings" / "python" / "src" / "nexaloid" / "native"
 
 PLUGINS = (
-    ("entity_bmes_plugin.zig", "nexaloid_plugin_entity_bmes"),
-    ("hmm_lattice_plugin.zig", "nexaloid_plugin_hmm_lattice"),
+    "nexaloid_plugin_entity_bmes",
+    "nexaloid_plugin_hmm_lattice",
 )
 
 
@@ -148,7 +148,7 @@ def copy_core(suffix: str, name: str) -> None:
     shutil.copy2(source, NATIVE / name)
 
 
-def build_plugin(source_name: str, stem: str, suffix: str) -> Path:
+def build_plugin(stem: str, suffix: str) -> Path:
     out = NATIVE / f"{stem}{suffix}"
     result = build_plugins(ROOT / "core" / "zig-out")
     if result.returncode != 0:
@@ -164,11 +164,11 @@ def main() -> int:
     build_core()
     refresh_rust_shim(suffix, core_name)
     copy_core(suffix, core_name)
-    for source_name, stem in PLUGINS:
-        build_plugin(source_name, stem, suffix)
+    for stem in PLUGINS:
+        build_plugin(stem, suffix)
     refresh_rust_shim(suffix, core_name)
 
-    for name in (core_name, *(f"{stem}{suffix}" for _, stem in PLUGINS)):
+    for name in (core_name, *(f"{stem}{suffix}" for stem in PLUGINS)):
         path = NATIVE / name
         print(f"{name}\t{path.stat().st_size}\t{path}")
     mirror_host_platform_dir()

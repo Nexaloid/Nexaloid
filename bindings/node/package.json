@@ -16,6 +16,7 @@
   },
   "gypfile": true,
   "files": [
+    "NATIVE-NOTICES.txt",
     "index.js",
     "platform.js",
     "binding.gyp",

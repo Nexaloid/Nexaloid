@@ -1,3 +1,5 @@
+//go:build windows && nexaloid_zig_reference
+
 // Windows-only compatibility shim.
 //
 // Zig 0.17's compiler-rt (linked into the static archive) calls `roundf128`, a
